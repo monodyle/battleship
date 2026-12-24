@@ -1,20 +1,159 @@
-# Battleship Simulator
+# Battleship bot
+
+A Battleship bot in Rust. It does four things:
+
+1. It plays a full game against you in the terminal.
+2. It helps you in a game you play somewhere else: you enter hit, miss, or sunk, and it gives the next shot.
+3. It learns from an opponent: where the opponent puts ships and where the opponent shoots first.
+4. It measures its strategies on many games with fixed seeds.
+
+The rules: a 10x10 board; ships of 5, 4, 3, 3, and 2 cells; ships may touch; one shot per turn; the shooter hears "miss", "hit", or "sunk" with the name of the ship.
+
+## Build
+
+You need Rust (`cargo`).
 
 ```bash
-$ cargo run .
-   Compiling battleship v0.1.0 (/app/battleship)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.32s
-     Running `target/debug/battleship .`
-Elapsed: 1.724047198s
-  A      B      C      D      E      F      G      H      I      J
-0 0.0730 0.1078 0.1368 0.1546 0.1642 0.1648 0.1555 0.1368 0.1089 0.0739
-1 0.1078 0.1352 0.1602 0.1766 0.1845 0.1863 0.1799 0.1635 0.1395 0.1084
-2 0.1375 0.1624 0.1856 0.1995 0.2044 0.2055 0.1966 0.1840 0.1621 0.1361
-3 0.1537 0.1759 0.1960 0.2113 0.2154 0.2190 0.2102 0.1994 0.1785 0.1532
-4 0.1646 0.1868 0.2053 0.2162 0.2225 0.2231 0.2148 0.2040 0.1845 0.1640
-5 0.1661 0.1870 0.2059 0.2167 0.2246 0.2249 0.2178 0.2073 0.1847 0.1636
-6 0.1549 0.1777 0.1978 0.2099 0.2163 0.2189 0.2113 0.2000 0.1773 0.1537
-7 0.1378 0.1620 0.1840 0.1975 0.2049 0.2058 0.1987 0.1853 0.1615 0.1368
-8 0.1088 0.1373 0.1639 0.1783 0.1874 0.1867 0.1774 0.1623 0.1378 0.1086
-9 0.0738 0.1072 0.1356 0.1528 0.1628 0.1634 0.1544 0.1373 0.1092 0.0740
+cargo build --release
 ```
+
+The program is then `./target/release/battleship`. All commands:
+
+```bash
+./target/release/battleship help
+```
+
+Cells are written as a column letter and a row number: `A1` is the top left cell, `J10` the bottom right.
+
+## Play against the bot
+
+```bash
+./target/release/battleship play --place
+```
+
+You lay out your five ships one after another. For each ship you enter its first cell and a direction: `A1 h` runs to the right, `A1 v` runs down. Then you and the bot shoot in turn. Enter a cell such as `E5` to shoot.
+
+| In the game | What it does |
+|---|---|
+| `E5` | shoot at E5 |
+| `b` | show both boards |
+| `hint` | the cell the battle helper would shoot, with its hit chance |
+| `?` | help |
+| `q` | quit |
+
+Other ways to start:
+
+- `battleship play`: the program draws your fleet at random.
+- `battleship play --fleet carrier:A1:h,battleship:B3:v,cruiser:D5:h,submarine:F7:v,destroyer:J1:v`: your fleet in one line.
+- `battleship play --paper`: you keep your fleet on paper. The bot says its shot and you answer `m` (miss), `h` (hit), or `s destroyer` (sunk, with the ship). `u` takes back your last answer.
+- `--bot-first`: the bot shoots first.
+
+## Let the bot learn you
+
+Give your name, and the bot remembers you between games:
+
+```bash
+./target/release/battleship play --place --opponent anna
+```
+
+After each finished game the bot saves where your ships lay and in which order you searched the board. The file is `battleship-memory/anna.txt` (plain text; `--memory-dir DIR` moves it). In the next game against the same name the bot:
+
+- shoots first where you put ships before, if it sees a habit;
+- places its own ships where you searched late, if it sees a habit in your shots.
+
+It tells you at the start what it remembers and whether it sees a habit. If you won a game on paper, the bot asks you to type your fleet in, because it did not see all of it.
+
+The bot uses what it knows of your ships only when you laid the fleet out yourself (`--place`, `--fleet`, or `--paper`).
+
+## The battle helper
+
+Use it when you play a real game somewhere else and want advice for each shot.
+
+```bash
+./target/release/battleship assist
+```
+
+The helper suggests a shot. You fire it in your real game and enter the answer:
+
+| You enter | Meaning |
+|---|---|
+| `m` | miss |
+| `h` | hit |
+| `s destroyer` | sunk, with the ship (`s d`, `s car`, `s b`, `s cr`, `s sub` work too) |
+| `C7 h` | you shot another cell than the suggested one: the cell first, then the answer |
+| `u` | undo the last answer |
+| `b` | show the board |
+| `c` | show the hit chance of every open cell |
+| `n` | new game |
+| `q` | quit |
+
+After each answer the helper prints the next shot, its hit chance, and the three next best cells. An answer takes a few milliseconds.
+
+If the answers cannot all be true (no fleet fits them), the helper says so. Use `u` to take answers back.
+
+To get one shot for a position without the dialogue:
+
+```bash
+./target/release/battleship assist --once --shots E5:m,D4:h,D5:s:destroyer
+```
+
+## Measure the strategies
+
+```bash
+./target/release/battleship bench --games 10000
+```
+
+Every strategy shoots at the same 10,000 hidden fleets. The output has the mean number of shots to sink the fleet, the median, the worst 5%, the win rate of each strategy against each other, and the time per move. The seeds are fixed, so the same command gives the same numbers. `--set B` uses a second set of fleets.
+
+```bash
+./target/release/battleship learn --series 400
+```
+
+This plays series of 50 games against simulated opponents with habits, once with the bot's memory off and once with it on, from the same seeds. The difference is what the learning is worth. `battleship opponents` lists the opponents and `battleship strategies` the strategies.
+
+## Results
+
+Shots to sink a fleet, 10,000 uniform random fleets (seed set A / seed set B). Lower is better.
+
+| Strategy | Mean shots (A / B) | Median | Time per move, p95 |
+|---|---|---|---|
+| `random` | 95.36 / 95.37 | 97 | under 0.01 ms |
+| `hunt` | 66.33 / 65.95 | 67 | under 0.01 ms |
+| `hunt-parity` | 61.06 / 61.16 | 62 | under 0.01 ms |
+| `density` (default) | 44.06 / 44.27 | 44 | under 0.01 ms |
+| `posterior` | 44.36 / 44.48 | 44 | 1.7 ms |
+
+What the learning gains over a series of 50 games against one opponent (400 series, set A / set B):
+
+| Opponent habit | Gain |
+|---|---|
+| Ships tend to the edges | the bot needs 0.68 / 0.64 fewer shots |
+| Ships tend to the middle | 1.31 / 1.35 fewer shots |
+| Ships tend to one quarter | 1.39 / 1.22 fewer shots |
+| Always one of three layouts | 22.7 / 23.1 fewer shots |
+| Searches in a fixed order | the opponent needs 6.1 / 6.2 more shots |
+| No habit | no change (-0.02 / 0.00 shots) |
+
+The full record, with every change that was tried and dropped, is in `docs/research/`:
+
+- `docs/research/ROADMAP.md`: what was done in each turn, and what is open.
+- `docs/research/battleship/RESEARCH.md`: the rules of the measurements and the findings.
+- `docs/research/battleship/progression/`: one file per research turn, with the raw numbers.
+- `docs/research/battleship/report/index.html`: the final report.
+
+## Sources
+
+- Nick Berry, DataGenetics, "Battleship" (2011): the random, hunt/target, parity, and probability density strategies. `hunt`, `hunt-parity`, and `density` follow his descriptions.
+- C. Liam Brown, "Battleship Probability Calculator": counting or sampling the full layouts that fit a board. `posterior` and the hit chances of the helper use this method.
+
+The numbers here are the best this project found and measured. They are not proven to be the best possible.
+
+## Code layout
+
+- `src/engine/`: the rules. Board, ships, fleets, shots, random layouts.
+- `src/strategy/`: the shooting strategies. A strategy sees only the shots and their answers.
+- `src/bot.rs`, `src/arena.rs`: a bot that plays a full game, and games between strategies.
+- `src/memory.rs`, `src/habits.rs`, `src/hiding.rs`, `src/learner.rs`: what the bot remembers of an opponent and how it uses it.
+- `src/opponent.rs`, `src/learnbench.rs`, `src/bench.rs`: simulated opponents and the benchmarks.
+- `src/ui/`, `src/cli/`: the terminal game, the helper, and the commands.
+- `tests/`: the acceptance tests. Run them with `cargo test --release`.
