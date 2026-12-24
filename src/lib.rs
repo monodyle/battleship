@@ -2,7 +2,13 @@
 //!
 //! The parts are kept apart so that each can change alone:
 //! - [`engine`] knows the rules and holds the hidden boards.
+//! - [`strategy`] holds the shooting strategies. They see only the answers.
+//! - [`arena`] lets strategies shoot at hidden fleets.
+//! - [`bench`] measures strategies on fixed boards.
 //! - [`cli`] reads the command line and prints.
 
+pub mod arena;
+pub mod bench;
 pub mod cli;
 pub mod engine;
+pub mod strategy;

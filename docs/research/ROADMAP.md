@@ -5,22 +5,22 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 
 ## Open, ranked
 
-1. **Strategy interface, two simple strategies, benchmark command.** Nothing can be measured without them. (goals 1-4)
-2. **Baseline of the simple strategies** (turn 000 of the research loop).
-3. **Probability strategy.** Count where the ships still afloat can lie, shoot the most likely cell. Known to be far better than hunt/target (Berry: median 42 against 64).
-4. **Posterior over whole layouts.** Count or sample layouts that agree with every hit, miss, and sunk ship. C. Liam Brown's calculator does this.
-5. **Battle helper.** The person enters each result and gets the next shot. (goal 2)
-6. **Full game as a bot**: place ships, shoot, answer shots, in the terminal. (goal 3)
-7. **Opponent memory**: where the opponent places ships and shoots, saved between games. (goal 4)
-8. **Use the memory**: a prior for shooting, and ship placement away from the opponent's early shots. Measure the gain and the guards.
-9. Speed of one move at p95, in each phase of the game.
-10. Ship placement of the bot against a strong shooter.
+1. **Baseline of the simple strategies** (turn 000 of the research loop).
+2. **Probability strategy.** Count where the ships still afloat can lie, shoot the most likely cell. Known to be far better than hunt/target (Berry: median 42 against 64).
+3. **Posterior over whole layouts.** Count or sample layouts that agree with every hit, miss, and sunk ship. C. Liam Brown's calculator does this.
+4. **Battle helper.** The person enters each result and gets the next shot. (goal 2)
+5. **Full game as a bot**: place ships, shoot, answer shots, in the terminal. (goal 3)
+6. **Opponent memory**: where the opponent places ships and shoots, saved between games. (goal 4)
+7. **Use the memory**: a prior for shooting, and ship placement away from the opponent's early shots. Measure the gain and the guards.
+8. Speed of one move at p95, in each phase of the game.
+9. Ship placement of the bot against a strong shooter.
 
 ## Done
 
 | Turn | Kind | Item | Result |
 |------|------|------|--------|
 | 1 | build | Game engine with rule tests; check of the random layouts | 17 tests pass. The old one-by-one placement was biased: a centre cell held a ship 1.0 point too often (22.35% against 21.36%), a corner 0.6 point too rarely (7.43% against 8.00%). New layouts are uniform. Command: `battleship heatmap --samples 20000000 --seed 5`. |
+| 2 | build | Strategy interface, `random`, `hunt`, `hunt-parity`, arena, `bench` command | 30 tests pass. Set A, 20,000 games: random 95.37 shots (theory 95.39), hunt 66.16, hunt-parity 61.19 (median 62; Berry reports 64). All moves under 0.01 ms at p95. |
 
 ## Sources
 

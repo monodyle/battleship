@@ -1,0 +1,217 @@
+//! Acceptance tests for the strategy interface, the simple strategies, and
+//! the guards: every shot is legal, and no strategy sees the hidden board.
+
+use battleship::arena::{play_match, play_solo, play_solo_traced, Player};
+use battleship::bench::{self, paired_difference, strength, win_rate, SeedSet};
+use battleship::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard};
+use battleship::strategy::{by_name, Knowledge, KnowledgeError, Shooter, STRATEGIES};
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+
+fn c(s: &str) -> Cell {
+    Cell::parse(s).unwrap()
+}
+
+fn fleet(seed: u64) -> Fleet {
+    Fleet::random(&mut StdRng::seed_from_u64(seed))
+}
+
+#[test]
+fn every_strategy_plays_legal_games_to_the_end() {
+    for entry in STRATEGIES {
+        for seed in 0..200 {
+            let mut shooter = (entry.build)(seed);
+            let record = play_solo(shooter.as_mut(), fleet(1000 + seed));
+            assert_eq!(record.illegal, 0, "{} made an illegal shot, seed {seed}", entry.name);
+            assert!((17..=100).contains(&record.shots), "{}: {} shots", entry.name, record.shots);
+            assert_eq!(record.move_times.len(), record.shots);
+        }
+    }
+}
+
+#[test]
+fn a_strategy_decides_from_the_answers_alone() {
+    // Two different fleets give the same answers for a while. As long as the
+    // answers are equal, a strategy with the same seed must shoot the same
+    // cells: it has nothing else to go on.
+    for entry in STRATEGIES {
+        for seed in 0..100 {
+            let (_, a) = play_solo_traced((entry.build)(seed).as_mut(), fleet(2 * seed));
+            let (_, b) = play_solo_traced((entry.build)(seed).as_mut(), fleet(2 * seed + 1));
+            for i in 0..a.len().min(b.len()) {
+                assert_eq!(a[i].0, b[i].0, "{} seed {seed}: shot {i} differs", entry.name);
+                if a[i].1 != b[i].1 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_strategy_can_start_from_any_position() {
+    // The battle helper passes a position that the strategy did not see grow.
+    let mut knowledge = Knowledge::new();
+    knowledge.record(c("E5"), Outcome::Miss).unwrap();
+    knowledge.record(c("C3"), Outcome::Hit).unwrap();
+    for entry in STRATEGIES {
+        let shot = (entry.build)(1).next_shot(&knowledge);
+        assert!(!knowledge.is_shot(shot), "{}", entry.name);
+    }
+}
+
+#[test]
+fn random_shooting_needs_about_95_shots() {
+    // The last of 17 ship cells among 100 is at place 17 * 101 / 18 = 95.39 on average.
+    let run = bench::run("random", SeedSet::A, 4000, 2).unwrap();
+    let s = strength(&run.shots);
+    assert!((s.mean - 95.39).abs() < 0.4, "mean {}", s.mean);
+}
+
+#[test]
+fn hunt_and_target_is_much_better_than_random() {
+    let random = bench::run("random", SeedSet::A, 1000, 2).unwrap();
+    let hunt = bench::run("hunt", SeedSet::A, 1000, 2).unwrap();
+    let parity = bench::run("hunt-parity", SeedSet::A, 1000, 2).unwrap();
+    assert!(strength(&hunt.shots).mean < 75.0);
+    assert!(strength(&parity.shots).mean < strength(&hunt.shots).mean);
+    assert!(win_rate(&hunt.shots, &random.shots) > 0.9);
+}
+
+#[test]
+fn hunt_and_target_shoots_next_to_a_fresh_hit() {
+    let mut knowledge = Knowledge::new();
+    knowledge.record(c("A1"), Outcome::Miss).unwrap();
+    knowledge.record(c("E5"), Outcome::Hit).unwrap();
+    for seed in 0..20 {
+        let shot = by_name("hunt", seed).unwrap().next_shot(&knowledge);
+        assert!(c("E5").neighbors().any(|n| n == shot), "{shot} is not next to E5");
+    }
+}
+
+#[test]
+fn parity_hunting_stays_on_even_cells() {
+    let mut knowledge = Knowledge::new();
+    for seed in 0..30 {
+        let shot = by_name("hunt-parity", seed).unwrap().next_shot(&knowledge);
+        assert_eq!((shot.row() + shot.col()) % 2, 0);
+        if seed < 5 {
+            knowledge.record(shot, Outcome::Miss).ok();
+        }
+    }
+}
+
+/// A strategy that breaks the rules: it always shoots A1.
+struct Stubborn;
+impl Shooter for Stubborn {
+    fn next_shot(&mut self, _: &Knowledge) -> Cell {
+        Cell::parse("A1").unwrap()
+    }
+}
+
+#[test]
+fn the_arena_counts_illegal_shots() {
+    let record = play_solo(&mut Stubborn, fleet(5));
+    assert!(record.illegal > 0);
+    assert_eq!(record.illegal, record.shots - 1);
+}
+
+#[test]
+fn the_benchmark_repeats_exactly_and_does_not_depend_on_threads() {
+    for entry in STRATEGIES {
+        let a = bench::run(entry.name, SeedSet::A, 300, 1).unwrap();
+        let b = bench::run(entry.name, SeedSet::A, 300, 3).unwrap();
+        assert_eq!(a.shots, b.shots, "{}", entry.name);
+        assert_eq!(a.illegal, 0);
+    }
+    // The two seed sets hold different boards.
+    assert_ne!(SeedSet::A.fleet(0), SeedSet::B.fleet(0));
+    assert_eq!(SeedSet::A.fleet(7), SeedSet::A.fleet(7));
+}
+
+#[test]
+fn a_full_game_agrees_with_the_shot_counts() {
+    // Both players shoot at the same layout. The one who needs fewer shots
+    // wins, and the first player wins when both need the same number.
+    for seed in 0..300u64 {
+        let layout = fleet(seed);
+        let solo_a = play_solo(by_name("hunt", seed).unwrap().as_mut(), layout.clone()).shots;
+        let solo_b = play_solo(by_name("hunt-parity", seed).unwrap().as_mut(), layout.clone()).shots;
+        let game = play_match(
+            by_name("hunt", seed).unwrap().as_mut(),
+            layout.clone(),
+            by_name("hunt-parity", seed).unwrap().as_mut(),
+            layout,
+        );
+        let expected = if solo_a <= solo_b { Player::First } else { Player::Second };
+        assert_eq!(game.winner, expected, "seed {seed}: {solo_a} against {solo_b} shots");
+        // The game stops at once: the loser has not finished.
+        match game.winner {
+            Player::First => assert_eq!((game.first.shots, game.second.shots), (solo_a, solo_a - 1)),
+            Player::Second => assert_eq!((game.first.shots, game.second.shots), (solo_b, solo_b)),
+        }
+    }
+}
+
+#[test]
+fn statistics_are_right_on_a_small_example() {
+    let s = strength(&[20, 30, 40, 50, 60]);
+    assert_eq!((s.mean, s.median, s.p95, s.max), (40.0, 40.0, 60.0, 60));
+    assert_eq!(s.worst5_mean, 60.0);
+    let twenty: Vec<usize> = (1..=20).collect();
+    let s = strength(&twenty);
+    assert_eq!((s.median, s.p95, s.worst5_mean), (10.0, 19.0, 20.0));
+    assert_eq!(win_rate(&[10, 20, 30, 40], &[20, 20, 20, 20]), (1.0 + 0.5) / 4.0);
+    let (mean, se) = paired_difference(&[10, 20, 30], &[12, 22, 32]);
+    assert_eq!((mean, se), (2.0, 0.0));
+}
+
+#[test]
+fn knowledge_refuses_answers_that_cannot_be_true() {
+    let mut k = Knowledge::new();
+    k.record(c("A1"), Outcome::Hit).unwrap();
+    assert_eq!(k.record(c("A1"), Outcome::Miss), Err(KnowledgeError::AlreadyShot(c("A1"))));
+    // A destroyer sunk at C3 needs a hit next to C3.
+    assert_eq!(k.record(c("C3"), Outcome::Sunk(ShipKind::Destroyer)), Err(KnowledgeError::Impossible));
+    k.record(c("B1"), Outcome::Sunk(ShipKind::Destroyer)).unwrap();
+    assert_eq!(
+        k.record(c("C1"), Outcome::Sunk(ShipKind::Destroyer)),
+        Err(KnowledgeError::AlreadySunk(ShipKind::Destroyer))
+    );
+    // A refused answer changes nothing, and undo takes the last shot back.
+    assert_eq!(k.shots_fired(), 2);
+    assert_eq!(k.undo(), Some((c("B1"), Outcome::Sunk(ShipKind::Destroyer))));
+    assert!(!k.is_sunk(ShipKind::Destroyer) && !k.is_shot(c("B1")) && k.hit_count() == 1);
+}
+
+#[test]
+fn knowledge_accepts_every_real_game_and_refuses_an_18th_hit() {
+    for seed in 0..200 {
+        let layout = fleet(seed);
+        let (_, history) = play_solo_traced(by_name("hunt", seed).unwrap().as_mut(), layout);
+        let k = Knowledge::from_history(&history).unwrap();
+        assert!(k.all_sunk());
+        assert_eq!(k.hit_count(), 17);
+        assert_eq!(k.hit_mask() | k.miss_mask(), k.shot_mask());
+    }
+    // 16 plain hits cannot be followed by a 17th plain hit: one ship must sink.
+    use Orientation::Horizontal as H;
+    let rows = ["A1", "A2", "A3", "A4", "A5"];
+    let kinds = [ShipKind::Carrier, ShipKind::Battleship, ShipKind::Cruiser, ShipKind::Submarine, ShipKind::Destroyer];
+    let ships: Vec<Placement> = kinds
+        .iter()
+        .zip(rows)
+        .map(|(&kind, at)| Placement { kind, origin: c(at), orientation: H })
+        .collect();
+    let layout = Fleet::new(&ships).unwrap();
+    let mut board = TargetBoard::new(layout.clone());
+    let mut k = Knowledge::new();
+    let occupied = layout.occupied();
+    let cells: Vec<Cell> = Cell::all().filter(|x| occupied & x.bit() != 0).collect();
+    for &cell in &cells[..16] {
+        let outcome = board.fire(cell).unwrap();
+        k.record(cell, outcome).unwrap();
+    }
+    assert_eq!(k.record(cells[16], Outcome::Hit), Err(KnowledgeError::Impossible));
+    assert_eq!(k.record(cells[16], board.fire(cells[16]).unwrap()), Ok(()));
+}
