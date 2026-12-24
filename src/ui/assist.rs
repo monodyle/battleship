@@ -128,18 +128,8 @@ impl Session {
             None
         } else {
             let start = Instant::now();
-            let mut cell = self.shooter.next_shot(&self.knowledge);
-            self.chances = self.judge.chances(&self.knowledge);
-            // The strategy can pick a cell that no fitting fleet uses. Then
-            // the most likely cell is the better advice.
-            if let Some(chances) = self.chances {
-                if chances[cell.index()] <= 0.0 {
-                    let best = self.knowledge.open_cells().max_by(|a, b| {
-                        chances[a.index()].partial_cmp(&chances[b.index()]).expect("a chance is a number").then(b.index().cmp(&a.index()))
-                    });
-                    cell = best.unwrap_or(cell);
-                }
-            }
+            let (cell, chances) = advise(self.shooter.as_mut(), &self.judge, &self.knowledge);
+            self.chances = chances;
             self.last_think = start.elapsed();
             Some(cell)
         };
@@ -246,6 +236,24 @@ impl Session {
             fleet_status(&self.knowledge)
         )
     }
+}
+
+/// The advice for a position: the cell to shoot, and the chance of a ship in
+/// each cell (`None` when no fleet fits the answers). The strategy picks the
+/// cell. If it picks one that no fitting fleet uses, the most likely cell is
+/// the better advice and takes its place. Call it only while a ship is afloat.
+pub fn advise(shooter: &mut dyn Shooter, judge: &Posterior, knowledge: &Knowledge) -> (Cell, Option<[f64; 100]>) {
+    let mut cell = shooter.next_shot(knowledge);
+    let chances = judge.chances(knowledge);
+    if let Some(chances) = chances {
+        if chances[cell.index()] <= 0.0 {
+            let best = knowledge.open_cells().max_by(|a, b| {
+                chances[a.index()].partial_cmp(&chances[b.index()]).expect("a chance is a number").then(b.index().cmp(&a.index()))
+            });
+            cell = best.unwrap_or(cell);
+        }
+    }
+    (cell, chances)
 }
 
 /// Reads an answer: `m`, `h`, or `s <ship>`.

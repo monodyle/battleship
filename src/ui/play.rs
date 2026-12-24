@@ -6,7 +6,6 @@
 use super::assist::parse_outcome;
 use super::render::{fleet_status, grid, target_board};
 use crate::bot::Bot;
-use crate::strategy::Shooter;
 use crate::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard, FLEET, SIZE};
 use crate::learner::{LearnConfig, Learner};
 use crate::memory::Memory;
@@ -271,8 +270,10 @@ impl Game {
         for &(cell, outcome) in self.bot.incoming() {
             known.record(cell, outcome).expect("the answers of the bot fit");
         }
-        let cell = crate::strategy::Density::new().next_shot(&known);
-        match crate::strategy::Posterior::new().chances(&known) {
+        // The same advice as the battle helper gives.
+        let (cell, chances) =
+            super::assist::advise(&mut crate::strategy::Density::new(), &crate::strategy::Posterior::new(), &known);
+        match chances {
             Some(chances) => format!("Hint: {cell}, hit chance {:.0}%.\n", chances[cell.index()] * 100.0),
             None => format!("Hint: {cell}.\n"),
         }

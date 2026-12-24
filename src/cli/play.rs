@@ -26,16 +26,6 @@ pub fn run(mut args: Args) -> Result<(), String> {
     if u8::from(paper) + u8::from(place) + u8::from(fleet_text.is_some()) > 1 {
         return Err("use only one of --paper, --place and --fleet".to_string());
     }
-    // The person lays the fleet out on the screen, before anything else.
-    let placed = if place {
-        match read_fleet(std::io::stdin().lock(), std::io::stdout()).map_err(|e| e.to_string())? {
-            Some(fleet) => Some(fleet),
-            None => return Ok(()),
-        }
-    } else {
-        None
-    };
-
     // The memory of this opponent, if the person gave a name.
     let memory_file = match &opponent {
         Some(name) => Some(Memory::path_for(Path::new(&memory_dir), name)?),
@@ -45,7 +35,12 @@ pub fn run(mut args: Args) -> Result<(), String> {
     // The remembered layouts are about fleets the person laid out. A fleet
     // that the program draws now has nothing to do with them. The
     // remembered search of the person counts in every game.
-    let persons_fleet = paper || placed.is_some() || fleet_text.is_some();
+    let persons_fleet = paper || place || fleet_text.is_some();
+    // Read a typed fleet now, so that a slip in it shows before the game.
+    let typed = match &fleet_text {
+        Some(text) => Some(parse_fleet(text)?),
+        None => None,
+    };
     let bot = match (&opponent, &memory_file, &strategy) {
         // The bot learns only when it plays its own strategy.
         (Some(name), Some(path), None) => {
@@ -77,12 +72,21 @@ pub fn run(mut args: Args) -> Result<(), String> {
             Bot::new(shooter, UniformPlacer.place(&mut rng))
         }
     };
+    // The person lays the fleet out on the screen. Every option was checked
+    // before this, so the work is not thrown away for a slip elsewhere.
+    let placed = if place {
+        match read_fleet(std::io::stdin().lock(), std::io::stdout()).map_err(|e| e.to_string())? {
+            Some(fleet) => Some(fleet),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
     let human = if paper {
         Human::OnPaper
     } else {
-        let (fleet, chosen) = match (placed, fleet_text) {
-            (Some(fleet), _) => (fleet, true),
-            (None, Some(text)) => (parse_fleet(&text)?, true),
+        let (fleet, chosen) = match (placed, typed) {
+            (Some(fleet), _) | (None, Some(fleet)) => (fleet, true),
             (None, None) => (Fleet::random(&mut rng), false),
         };
         Human::OnScreen { board: TargetBoard::new(fleet.clone()), fleet, chosen }

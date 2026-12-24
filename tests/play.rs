@@ -643,10 +643,10 @@ fn a_person_can_lay_the_fleet_out_step_by_step() {
 
 #[test]
 fn a_hint_uses_only_what_the_person_knows() {
-    let human = Human::OnScreen { board: TargetBoard::new(fleet(9)), fleet: fleet(9), chosen: false };
-    let (mut game, _) = Game::new(bot(3), human, false);
+    let human = || Human::OnScreen { board: TargetBoard::new(fleet(9)), fleet: fleet(9), chosen: false };
+    let (mut game, _) = Game::new(bot(3), human(), false);
     let text = game.handle("hint").unwrap();
-    // On an empty board the hint is the helper's opening, whatever the bot's fleet is.
+    // On an empty board the hint is the helper's opening.
     assert!(text.starts_with("Hint: F5, hit chance 2"), "{text}");
     assert_eq!(game.turn(), Turn::HumanShoots);
     assert!(game.bot().incoming().is_empty(), "a hint is not a shot");
@@ -659,4 +659,34 @@ fn a_hint_uses_only_what_the_person_knows() {
     // On paper, while the bot waits for an answer, there is no hint.
     let (mut game, _) = Game::new(bot(3), Human::OnPaper, true);
     assert!(game.handle("hint").unwrap().starts_with('!'));
+
+    // Two bots with different fleets that both have water on the same ten
+    // cells give the same answers there, so the hints must be the same.
+    let water: Vec<Cell> = Cell::all().filter(|c| (fleet(3).occupied() | fleet(4).occupied()) & c.bit() == 0).take(10).collect();
+    assert_ne!(fleet(3), fleet(4));
+    let (mut one, _) = Game::new(bot(3), human(), false);
+    let (mut two, _) = Game::new(bot(4), human(), false);
+    for cell in water {
+        one.handle(&cell.to_string()).unwrap();
+        two.handle(&cell.to_string()).unwrap();
+        assert_eq!(one.handle("hint"), two.handle("hint"));
+    }
+}
+
+#[test]
+fn a_hint_is_never_a_cell_that_no_fleet_can_use() {
+    // The person has sunk four ships of the bot and hit the carrier at A1,
+    // with a miss at A2: the carrier lies on A1-E1. `density` alone would
+    // pick a cell elsewhere.
+    let bot_fleet = parse_fleet("carrier:A1:h,battleship:G4:h,cruiser:H8:h,submarine:H6:h,destroyer:I10:h").unwrap();
+    let human = Human::OnScreen { board: TargetBoard::new(fleet(9)), fleet: fleet(9), chosen: false };
+    let (mut game, _) = Game::new(Bot::new(by_name(DEFAULT, 1).unwrap(), bot_fleet), human, false);
+    for cell in ["J10", "I10", "J8", "I8", "H8", "J6", "I6", "H6", "J4", "I4", "H4", "G4", "A1", "A2"] {
+        game.handle(cell).unwrap();
+    }
+    assert_eq!(game.turn(), Turn::HumanShoots, "the game goes on");
+    let text = game.handle("hint").unwrap();
+    assert!(text.contains("hit chance 100%"), "{text}");
+    let cell = Cell::parse(text.trim_start_matches("Hint: ").split(',').next().unwrap()).unwrap();
+    assert!(cell.row() == 0 && (1..5).contains(&cell.col()), "{text}");
 }
