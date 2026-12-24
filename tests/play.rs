@@ -101,7 +101,7 @@ fn a_person_can_win_on_screen() {
     assert!(bot.fleet().is_none());
     let targets = cells_of(&fleet(3));
     let human_fleet = fleet(99);
-    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet };
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet, chosen: true };
     let (mut game, opening) = Game::new(bot, human, false);
     // The opening shows the boards; the bot has not shot.
     assert!(opening.contains("Your shots at my fleet") && !opening.contains("I shoot"), "{opening}");
@@ -192,7 +192,7 @@ fn a_wrong_answer_on_paper_is_caught_when_it_cannot_be_true() {
 #[test]
 fn the_loop_plays_from_a_stream_of_lines() {
     let human_fleet = fleet(11);
-    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet };
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet, chosen: true };
     let (game, opening) = Game::new(bot(8), human, false);
     let mut out = Vec::new();
     let game = run_loop(game, &opening, &b"A1\nwhat\n\xff\nb\nA2\r\nq\nA3\n"[..], &mut out).unwrap();
@@ -280,7 +280,7 @@ fn undo_on_the_persons_turn_asks_the_same_shot_again() {
     assert!(game.handle("u").unwrap().starts_with('!'));
     // On screen there is nothing to take back.
     let human_fleet = fleet(11);
-    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet };
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet, chosen: true };
     let (mut game, _) = Game::new(bot(8), human, false);
     game.handle("A1").unwrap();
     assert!(game.handle("u").unwrap().starts_with('!'));
@@ -324,7 +324,7 @@ fn a_finished_game_is_remembered() {
     use battleship::memory::Memory;
     // On screen: the person's layout is known ship by ship.
     let human_fleet = fleet(99);
-    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet.clone() };
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet.clone(), chosen: true };
     let (mut game, _) = Game::new(bot(3), human, false);
     let mut memory = Memory::new();
     assert!(!game.remember(&mut memory), "an open game is not remembered");
@@ -340,6 +340,17 @@ fn a_finished_game_is_remembered() {
     }
     // The person searched A1 first... the first target cell has place 1.
     assert_eq!(memory.mean_search_rank(targets[0]), Some(1.0));
+
+    // A fleet that the program drew at random is not the person's habit:
+    // the shots are remembered, the layout is not.
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet.clone(), chosen: false };
+    let (mut game, _) = Game::new(bot(3), human, false);
+    for cell in &targets {
+        game.handle(&cell.to_string()).unwrap();
+    }
+    let mut memory = Memory::new();
+    assert!(game.remember(&mut memory));
+    assert_eq!((memory.layouts(), memory.full_layouts(), memory.shot_games()), (0.0, 0.0, 1.0));
 
     // On paper, after a win of the bot: the 17 cells are known, the ships are not.
     let mut referee = TargetBoard::new(fleet(7));

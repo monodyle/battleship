@@ -45,13 +45,24 @@ fn ship_cells_alone_can_be_recorded() {
 }
 
 #[test]
-fn the_file_name_of_an_opponent_stays_in_the_folder() {
+fn every_opponent_has_a_file_of_its_own_inside_the_folder() {
     let dir = std::path::Path::new("mem");
-    assert_eq!(Memory::path_for(dir, "Anna").unwrap(), dir.join("anna.txt"));
-    assert_eq!(Memory::path_for(dir, " uncle bob ").unwrap(), dir.join("uncle_bob.txt"));
-    assert_eq!(Memory::path_for(dir, "../../etc/passwd").unwrap(), dir.join("______etc_passwd.txt"));
+    let file = |name: &str| Memory::path_for(dir, name).unwrap();
+    assert_eq!(file("Anna"), dir.join("anna.txt"));
+    assert_eq!(file(" ANNA "), file("anna"));
+    // Names that differ get different files, also with other alphabets.
+    let names = ["uncle bob", "uncle_bob", "\u{410}\u{43d}\u{43d}\u{430}", "\u{41e}\u{43b}\u{435}\u{433}", "a/b", "a.b", "a%2fb"];
+    let files: std::collections::HashSet<_> = names.iter().map(|n| file(n)).collect();
+    assert_eq!(files.len(), names.len());
+    // No name leaves the folder.
+    for name in ["../../etc/passwd", "..", "/abs", "a\\b", "x\0y"] {
+        let path = file(name);
+        assert_eq!(path.parent(), Some(dir), "{name:?}");
+        let text = path.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(!text.contains("..") && !text.contains('/') && !text.contains('\\'), "{text}");
+    }
     assert!(Memory::path_for(dir, "").is_err());
-    assert!(Memory::path_for(dir, &"x".repeat(65)).is_err());
+    assert!(Memory::path_for(dir, &"x".repeat(200)).is_err());
 }
 
 #[test]
@@ -65,15 +76,73 @@ fn the_search_order_leaves_out_shots_that_follow_a_hit() {
         (c("H8"), Outcome::Miss),
     ];
     let order = search_order(&shots);
-    assert_eq!(order[c("E5").index()], 1.0);
-    assert_eq!(order[c("C3").index()], 2.0);
-    assert_eq!(order[c("H8").index()], 3.0);
-    // The other 97 cells share the mean of the places 4 to 100.
-    for cell in [c("C4"), c("D3"), c("E3"), c("A1")] {
-        assert_eq!(order[cell.index()], 52.0);
+    assert_eq!(order[c("E5").index()], Some(1.0));
+    assert_eq!(order[c("C3").index()], Some(2.0));
+    assert_eq!(order[c("H8").index()], Some(3.0));
+    // Shots that follow a hit say nothing about the search.
+    for cell in [c("C4"), c("D3"), c("E3")] {
+        assert_eq!(order[cell.index()], None);
     }
-    // The places add up to 1 + 2 + ... + 100 whatever the shots were.
-    assert_eq!(order.iter().sum::<f64>(), 5050.0);
+    // The 94 cells never shot share the mean of the places 4 to 97.
+    assert_eq!(order[c("A1").index()], Some(50.5));
+    assert_eq!(order.iter().flatten().count(), 97);
+}
+
+#[test]
+fn after_a_ship_is_sunk_the_search_goes_on() {
+    let sunk = Outcome::Sunk(ShipKind::Destroyer);
+    let shots = [
+        (c("C3"), Outcome::Hit),
+        (c("C4"), sunk),
+        (c("C5"), Outcome::Miss), // next to a sunk ship: a search shot again
+        (c("H8"), Outcome::Hit),
+        (c("B3"), Outcome::Miss), // next to the sunk ship, while H8 is open: still search
+        (c("H9"), Outcome::Miss), // next to the open hit: not search
+    ];
+    let order = search_order(&shots);
+    assert_eq!(order[c("C3").index()], Some(1.0));
+    assert_eq!(order[c("C4").index()], None);
+    assert_eq!(order[c("C5").index()], Some(2.0));
+    assert_eq!(order[c("H8").index()], Some(3.0));
+    assert_eq!(order[c("B3").index()], Some(4.0));
+    assert_eq!(order[c("H9").index()], None);
+}
+
+#[test]
+fn the_search_order_of_a_scanner_does_not_depend_on_the_fleet_it_shoots_at() {
+    // An opponent who scans A1, B1, C1, ... row by row, and shoots around
+    // each hit first. Whatever fleet it meets, no cell may look "late"
+    // just because a ship lay next to it.
+    let mut memory = Memory::new();
+    for seed in 0..40 {
+        let fleet = Fleet::random(&mut StdRng::seed_from_u64(seed));
+        let mut board = battleship::engine::TargetBoard::new(fleet);
+        let mut shots: Vec<(Cell, Outcome)> = Vec::new();
+        let mut shot = 0u128;
+        // Stop after 30 shots, as a game that the bot won would.
+        while shots.len() < 30 && !board.all_sunk() {
+            let follow = shots
+                .iter()
+                .rev()
+                .filter(|(_, o)| o.is_hit())
+                .flat_map(|(cell, _)| cell.neighbors())
+                .find(|n| shot & n.bit() == 0);
+            let cell = follow.or_else(|| Cell::all().find(|x| shot & x.bit() == 0)).unwrap();
+            shot |= cell.bit();
+            shots.push((cell, board.fire(cell).unwrap()));
+        }
+        memory.record_shots(&shots);
+    }
+    // The first row is scanned first in every game. Each of its cells is a
+    // search shot in most games, and its mean place is early.
+    for col in 0..10 {
+        let cell = Cell::new(0, col).unwrap();
+        let rank = memory.mean_search_rank(cell).unwrap();
+        assert!(rank < 25.0, "{cell}: mean place {rank}");
+        assert!(memory.search_games(cell) >= 10.0, "{cell}");
+    }
+    // The last row is never reached in 30 shots: late in every game.
+    assert!(memory.mean_search_rank(c("E10")).unwrap() > 40.0);
 }
 
 #[test]
@@ -87,6 +156,12 @@ fn it_remembers_where_the_opponent_shoots_first() {
     assert_eq!(memory.mean_search_rank(c("A1")), Some(1.5));
     assert_eq!(memory.mean_search_rank(c("B2")), Some(1.5));
     assert_eq!(memory.mean_search_rank(c("J10")), Some(51.5));
+    // A cell that was only ever shot after a hit has no place.
+    let mut memory = Memory::new();
+    memory.record_shots(&[(c("A1"), Outcome::Hit), (c("A2"), Outcome::Miss)]);
+    assert_eq!(memory.mean_search_rank(c("A2")), None);
+    assert_eq!(memory.search_games(c("A2")), 0.0);
+    assert_eq!(memory.search_games(c("A1")), 1.0);
 }
 
 #[test]
@@ -122,11 +197,27 @@ fn a_broken_file_is_refused_with_a_reason() {
     assert!(Memory::from_text("").is_err());
     assert!(Memory::from_text("something else").is_err());
     let good = Memory::new().to_text();
-    assert!(Memory::from_text(&good.replace("layouts 0", "layouts minus")).unwrap_err().contains("bad number"));
-    assert!(Memory::from_text(&good.replace("layouts 0", "layouts -1")).unwrap_err().contains("bad number"));
-    assert!(Memory::from_text(&format!("{good}spot boat A1 h 1\n")).unwrap_err().contains("bad ship"));
-    assert!(Memory::from_text(&format!("{good}surprise 1\n")).unwrap_err().contains("unknown line"));
-    assert!(Memory::from_text(&good.replace("ship_cells 0 ", "ship_cells ")).unwrap_err().contains("expected 100"));
+    let bad = |text: String| Memory::from_text(&text).unwrap_err();
+    assert!(bad(good.replace("layouts 0", "layouts minus")).contains("bad number"));
+    assert!(bad(good.replace("layouts 0", "layouts -1")).contains("bad number"));
+    assert!(bad(format!("{good}spot boat A1 h 1\n")).contains("bad ship"));
+    assert!(bad(format!("{good}surprise 1\n")).contains("unknown line"));
+    assert!(bad(good.replace("ship_cells 0 ", "ship_cells ")).contains("expected 100"));
+    // A line cut in the middle of a letter is named, not a crash.
+    assert!(bad(good.replace("ship_cells 0 0 0 0 0", "ship_cells 00000000\u{e9} 1")).contains("ship_cells"));
+    // A file that was cut off, or that has a line twice.
+    assert!(bad("battleship memory 1\nlayouts 0\n".to_string()).contains("missing"));
+    assert!(bad(format!("{good}layouts 0\n")).contains("twice"));
+    // Counts that do not agree with each other.
+    assert!(bad(good.replace("\nlayouts 0", "\nlayouts 9")).contains("17 cells per layout"));
+    assert!(bad(format!("{good}spot carrier A1 h 1\n")).contains("do not add up"));
+    // A spot off the board.
+    let mut memory = Memory::new();
+    memory.record_layout(&parse_fleet(STACKED).unwrap());
+    let text = memory.to_text();
+    assert!(text.contains("spot carrier A1 h 1"));
+    assert!(bad(text.replace("spot carrier A1 h 1", "spot carrier J10 h 1")).contains("leaves the board"));
+    assert!(bad(text.replace("spot carrier A1 h 1", "spot carrier A1 h 0.5\nspot carrier A1 h 0.5")).contains("twice"));
 }
 
 #[test]
@@ -144,6 +235,11 @@ fn it_is_saved_to_a_file_and_loaded_again() {
     memory.record_layout(&parse_fleet(STACKED).unwrap());
     memory.save(&path).unwrap();
     assert_eq!(Memory::load(&path).unwrap().layouts(), 2.0);
+    // No temporary file is left behind.
+    let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, [std::ffi::OsString::from("anna.txt")]);
+    Memory::check_writable(&path).unwrap();
+    assert!(Memory::check_writable(&path.join("below-a-file").join("x.txt")).is_err());
     std::fs::write(&path, "garbage").unwrap();
     assert!(Memory::load(&path).unwrap_err().contains("anna.txt"));
     std::fs::remove_dir_all(&dir).unwrap();

@@ -29,12 +29,10 @@ pub fn run(mut args: Args) -> Result<(), String> {
         Some(name) => Some(Memory::path_for(Path::new(&memory_dir), name)?),
         None => None,
     };
-    let mut memory = match &memory_file {
-        Some(path) => Memory::load(path)?,
-        None => Memory::new(),
-    };
-    if let Some(name) = &opponent {
-        println!("Opponent {name}: I remember {}.", memory.summary());
+    if let (Some(name), Some(path)) = (&opponent, &memory_file) {
+        // Find out now, not after the game, if the memory cannot be saved.
+        Memory::check_writable(path)?;
+        println!("Opponent {name}: I remember {}.", Memory::load(path)?.summary());
     }
 
     let mut rng = StdRng::seed_from_u64(seed);
@@ -43,16 +41,19 @@ pub fn run(mut args: Args) -> Result<(), String> {
     let human = if paper {
         Human::OnPaper
     } else {
-        let fleet = match fleet_text {
-            Some(text) => parse_fleet(&text)?,
-            None => Fleet::random(&mut rng),
+        let (fleet, chosen) = match fleet_text {
+            Some(text) => (parse_fleet(&text)?, true),
+            None => (Fleet::random(&mut rng), false),
         };
-        Human::OnScreen { board: TargetBoard::new(fleet.clone()), fleet }
+        Human::OnScreen { board: TargetBoard::new(fleet.clone()), fleet, chosen }
     };
     let (game, opening) = Game::new(bot, human, bot_first);
     let stdin = std::io::stdin();
     let game = run_loop(game, &opening, stdin.lock(), std::io::stdout()).map_err(|e| e.to_string())?;
     if let Some(path) = &memory_file {
+        // Load again just before saving, so that a game played meanwhile in
+        // another window is not lost.
+        let mut memory = Memory::load(path)?;
         if game.remember(&mut memory) {
             memory.save(path)?;
             println!("Saved to {}: {}.", path.display(), memory.summary());

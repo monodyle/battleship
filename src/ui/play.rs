@@ -19,8 +19,10 @@ Other commands:  b  show the boards    ?  this help    q  quit
 
 /// Where the person's fleet is.
 pub enum Human {
-    /// The program holds the fleet and answers the bot's shots.
-    OnScreen { board: TargetBoard, fleet: Fleet },
+    /// The program holds the fleet and answers the bot's shots. `chosen`
+    /// says whether the person laid the fleet out; if the program drew it
+    /// at random, it says nothing about the person.
+    OnScreen { board: TargetBoard, fleet: Fleet, chosen: bool },
     /// The person holds the fleet and answers the bot's shots.
     OnPaper,
 }
@@ -157,7 +159,9 @@ impl Game {
         }
         memory.record_shots(self.bot.incoming());
         match &self.human {
-            Human::OnScreen { fleet, .. } => memory.record_layout(fleet),
+            Human::OnScreen { fleet, chosen: true, .. } => memory.record_layout(fleet),
+            // A fleet the program drew is not a habit of the person.
+            Human::OnScreen { chosen: false, .. } => {}
             // On paper the bot knows the ship cells only if it sank them all.
             Human::OnPaper if self.bot.has_won() => memory.record_ship_cells(self.bot.knowledge().hit_mask()),
             Human::OnPaper => {}
@@ -212,7 +216,7 @@ impl Game {
         text.push_str(&fleet_status(&mine));
         text.push_str("\n\nMy shots at your fleet:\n");
         match &self.human {
-            Human::OnScreen { fleet, board } => text.push_str(&fleet_board(fleet, board.history())),
+            Human::OnScreen { fleet, board, .. } => text.push_str(&fleet_board(fleet, board.history())),
             Human::OnPaper => text.push_str(&target_board(self.bot.knowledge(), None)),
         }
         text.push_str(&fleet_status(self.bot.knowledge()));

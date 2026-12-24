@@ -4,7 +4,7 @@
 //! The memory holds counts only. It is saved as a small text file, one file
 //! per opponent, so that a person can read and delete it.
 
-use crate::engine::{Cell, Fleet, Orientation, Outcome, ShipKind, CELLS, FLEET};
+use crate::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, CELLS, FLEET};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -25,9 +25,11 @@ pub struct Memory {
     spots: [BTreeMap<Spot, f64>; 5],
     /// Games in which the shots of the opponent were seen.
     shot_games: f64,
-    /// For each cell, the sum over those games of the place of the cell in
-    /// the opponent's search order (see [`search_order`]).
+    /// For each cell, the sum of its places in the opponent's search order
+    /// (see [`search_order`]) over the games that say something about it.
     search_rank: [f64; CELLS],
+    /// For each cell, the number of those games.
+    search_seen: [f64; CELLS],
 }
 
 impl Default for Memory {
@@ -39,35 +41,51 @@ impl Default for Memory {
             spots: Default::default(),
             shot_games: 0.0,
             search_rank: [0.0; CELLS],
+            search_seen: [0.0; CELLS],
         }
     }
 }
 
-/// The place of each cell in the search of the opponent, from 1.
+/// The place of each cell in the search of the opponent, from 1, or `None`
+/// where the game says nothing about it.
 ///
-/// Only search shots count: a shot next to an earlier hit follows a ship
-/// that was found, so it says where our ships were, not where the opponent
-/// likes to look. Cells that were not searched share the mean of the places
-/// that are left.
-pub fn search_order(shots: &[(Cell, Outcome)]) -> [f64; CELLS] {
-    let mut rank = [0.0; CELLS];
-    let mut hits = 0u128;
-    let mut searched = 0u128;
+/// Only search shots count. A shot next to an open hit follows a ship that
+/// was found, so it says where the bot's ships were, not where the opponent
+/// likes to look: such a cell gets `None`. Once every hit belongs to a sunk
+/// ship the opponent is searching again, so the hits are forgotten.
+/// Cells that were never shot were searched later than all search shots;
+/// they share the mean of the places that are left.
+pub fn search_order(shots: &[(Cell, Outcome)]) -> [Option<f64>; CELLS] {
+    let mut rank = [None; CELLS];
+    let mut shot = 0u128;
+    let mut open_hits = 0u128;
+    let (mut hit_count, mut sunk_cells) = (0usize, 0usize);
     let mut next = 1.0;
     for &(cell, outcome) in shots {
-        let follows_a_hit = cell.neighbors().any(|n| hits & n.bit() != 0);
+        shot |= cell.bit();
+        let follows_a_hit = cell.neighbors().any(|n| open_hits & n.bit() != 0);
         if !follows_a_hit {
-            rank[cell.index()] = next;
-            searched |= cell.bit();
+            rank[cell.index()] = Some(next);
             next += 1.0;
         }
         if outcome.is_hit() {
-            hits |= cell.bit();
+            open_hits |= cell.bit();
+            hit_count += 1;
+        }
+        if let Outcome::Sunk(kind) = outcome {
+            sunk_cells += kind.len();
+            if hit_count == sunk_cells {
+                open_hits = 0;
+            }
         }
     }
-    let rest = (next + CELLS as f64) / 2.0;
-    for cell in Cell::all().filter(|c| searched & c.bit() == 0) {
-        rank[cell.index()] = rest;
+    let unshot = CELLS - shot.count_ones() as usize;
+    if unshot > 0 {
+        // The places next, next + 1, ..., one for each unshot cell.
+        let rest = next + (unshot as f64 - 1.0) / 2.0;
+        for cell in Cell::all().filter(|c| shot & c.bit() == 0) {
+            rank[cell.index()] = Some(rest);
+        }
     }
     rank
 }
@@ -86,6 +104,7 @@ impl Memory {
         self.shot_games *= keep;
         self.ship_cells.iter_mut().for_each(|c| *c *= keep);
         self.search_rank.iter_mut().for_each(|c| *c *= keep);
+        self.search_seen.iter_mut().for_each(|c| *c *= keep);
         for map in &mut self.spots {
             map.values_mut().for_each(|c| *c *= keep);
             map.retain(|_, c| *c > 1e-6);
@@ -103,6 +122,9 @@ impl Memory {
 
     /// Records the 17 ship cells of the opponent when only they are known:
     /// the bot sank the fleet, but nobody showed which ship lay where.
+    ///
+    /// Such layouts are a biased sample: they are known only from games the
+    /// bot won, and layouts that are hard for the bot are won less often.
     /// A mask without exactly 17 cells is not a whole fleet and is ignored.
     pub fn record_ship_cells(&mut self, cells: u128) {
         if cells.count_ones() != 17 {
@@ -120,9 +142,11 @@ impl Memory {
             return;
         }
         self.shot_games += 1.0;
-        let order = search_order(shots);
-        for (sum, rank) in self.search_rank.iter_mut().zip(order) {
-            *sum += rank;
+        for (i, rank) in search_order(shots).into_iter().enumerate() {
+            if let Some(rank) = rank {
+                self.search_rank[i] += rank;
+                self.search_seen[i] += 1.0;
+            }
         }
     }
 
@@ -152,9 +176,16 @@ impl Memory {
     }
 
     /// The mean place of this cell in the search of the opponent, or `None`
-    /// before the first game.
+    /// when no game says anything about it.
     pub fn mean_search_rank(&self, cell: Cell) -> Option<f64> {
-        (self.shot_games > 0.0).then(|| self.search_rank[cell.index()] / self.shot_games)
+        let seen = self.search_seen[cell.index()];
+        (seen > 0.0).then(|| self.search_rank[cell.index()] / seen)
+    }
+
+    /// The number of games that say something about the place of this cell
+    /// in the search of the opponent (a weighted count).
+    pub fn search_games(&self, cell: Cell) -> f64 {
+        self.search_seen[cell.index()]
     }
 
     /// The memory as text.
@@ -172,25 +203,31 @@ impl Memory {
         }
         writeln!(out, "shot_games {}", self.shot_games).unwrap();
         writeln!(out, "search_rank {}", row(&self.search_rank)).unwrap();
+        writeln!(out, "search_seen {}", row(&self.search_seen)).unwrap();
         out
     }
 
     /// Reads a memory from text. Says which line is wrong.
+    ///
+    /// Every fixed line must be there exactly once, each spot must fit on
+    /// the board, and the counts must agree with each other. A file that was
+    /// cut off or edited badly is refused and not silently repaired.
     pub fn from_text(text: &str) -> Result<Memory, String> {
         let mut lines = text.lines();
         if lines.next() != Some("battleship memory 1") {
             return Err("not a battleship memory file (version 1)".to_string());
         }
         let mut memory = Memory::new();
+        let start = |line: &str| line.chars().take(20).collect::<String>();
         let number = |word: &str, line: &str| -> Result<f64, String> {
             match word.parse::<f64>() {
                 Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
-                _ => Err(format!("bad number {word:?} in line {line:?}")),
+                _ => Err(format!("bad number {word:?} in the line starting {:?}", start(line))),
             }
         };
         let row = |words: &[&str], line: &str| -> Result<[f64; CELLS], String> {
             if words.len() != CELLS {
-                return Err(format!("expected {CELLS} numbers in line starting {:?}", &line[..line.len().min(20)]));
+                return Err(format!("expected {CELLS} numbers in the line starting {:?}", start(line)));
             }
             let mut out = [0.0; CELLS];
             for (slot, word) in out.iter_mut().zip(words) {
@@ -198,40 +235,76 @@ impl Memory {
             }
             Ok(out)
         };
+        const FIXED: [&str; 6] = ["layouts", "ship_cells", "full_layouts", "shot_games", "search_rank", "search_seen"];
+        let mut seen = [false; 6];
         for line in lines.filter(|l| !l.trim().is_empty()) {
             let words: Vec<&str> = line.split_whitespace().collect();
+            if let Some(i) = FIXED.iter().position(|name| *name == words[0]) {
+                if std::mem::replace(&mut seen[i], true) {
+                    return Err(format!("the line {:?} is there twice", words[0]));
+                }
+            }
             match words[..] {
                 ["layouts", v] => memory.layouts = number(v, line)?,
                 ["full_layouts", v] => memory.full_layouts = number(v, line)?,
                 ["shot_games", v] => memory.shot_games = number(v, line)?,
                 ["ship_cells", ref rest @ ..] => memory.ship_cells = row(rest, line)?,
                 ["search_rank", ref rest @ ..] => memory.search_rank = row(rest, line)?,
+                ["search_seen", ref rest @ ..] => memory.search_seen = row(rest, line)?,
                 ["spot", kind, cell, dir, count] => {
                     let kind = FLEET.into_iter().find(|k| k.name() == kind).ok_or(format!("bad ship in {line:?}"))?;
-                    let cell = Cell::parse(cell).ok_or(format!("bad cell in {line:?}"))?;
+                    let origin = Cell::parse(cell).ok_or(format!("bad cell in {line:?}"))?;
                     let orientation = match dir {
                         "h" => Orientation::Horizontal,
                         "v" => Orientation::Vertical,
                         _ => return Err(format!("bad direction in {line:?}")),
                     };
-                    memory.spots[kind.index()].insert((cell, orientation), number(count, line)?);
+                    if (Placement { kind, origin, orientation }).mask().is_none() {
+                        return Err(format!("the ship leaves the board in {line:?}"));
+                    }
+                    let count = number(count, line)?;
+                    if memory.spots[kind.index()].insert((origin, orientation), count).is_some() {
+                        return Err(format!("the spot is there twice: {line:?}"));
+                    }
                 }
-                _ => return Err(format!("unknown line {line:?}")),
+                _ => return Err(format!("unknown line starting {:?}", start(line))),
             }
+        }
+        if let Some(i) = seen.iter().position(|s| !s) {
+            return Err(format!("the line {:?} is missing", FIXED[i]));
+        }
+        // The counts must agree: 17 ship cells per layout, one spot of each
+        // ship per full layout.
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * (1.0 + a.abs().max(b.abs()));
+        if !close(memory.ship_cells.iter().sum(), 17.0 * memory.layouts) {
+            return Err("ship_cells does not add up to 17 cells per layout".to_string());
+        }
+        for kind in FLEET {
+            if !close(memory.spots[kind.index()].values().sum(), memory.full_layouts) {
+                return Err(format!("the spots of the {kind} do not add up to full_layouts"));
+            }
+        }
+        if memory.full_layouts > memory.layouts + 1e-6 {
+            return Err("full_layouts is larger than layouts".to_string());
         }
         Ok(memory)
     }
 
-    /// The file of an opponent in a folder. The name is reduced to letters,
-    /// digits, `-` and `_`, so that it cannot leave the folder.
+    /// The file of an opponent in a folder. Capital and small letters are
+    /// the same opponent. Letters a-z, digits, `-` and `_` stay; every other
+    /// byte is written as `%XX`. So two names never share a file, and a name
+    /// cannot leave the folder.
     pub fn path_for(dir: &Path, opponent: &str) -> Result<std::path::PathBuf, String> {
-        let name: String = opponent
-            .trim()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '_' })
-            .collect();
-        if name.is_empty() || name.len() > 64 {
-            return Err("the name of the opponent must have 1 to 64 characters".to_string());
+        let mut name = String::new();
+        for byte in opponent.trim().to_lowercase().bytes() {
+            if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_' {
+                name.push(byte as char);
+            } else {
+                write!(name, "%{byte:02X}").unwrap();
+            }
+        }
+        if name.is_empty() || name.len() > 120 {
+            return Err("the name of the opponent is empty or too long".to_string());
         }
         Ok(dir.join(format!("{name}.txt")))
     }
@@ -253,6 +326,18 @@ impl Memory {
         }
     }
 
+    /// Checks that a memory can be saved at this path, before a game is
+    /// played for it: creates the folder and writes a small test file.
+    pub fn check_writable(path: &Path) -> Result<(), String> {
+        let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        let probe = path.with_extension(format!("probe{}", std::process::id()));
+        std::fs::write(&probe, b"").map_err(fail)?;
+        std::fs::remove_file(&probe).map_err(fail)
+    }
+
     /// Saves the memory. It writes a new file and renames it, so that a
     /// crash does not leave half a file.
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -260,7 +345,7 @@ impl Memory {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(fail)?;
         }
-        let tmp = path.with_extension("tmp");
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         std::fs::write(&tmp, self.to_text()).map_err(fail)?;
         std::fs::rename(&tmp, path).map_err(fail)
     }
