@@ -22,7 +22,7 @@ The user asked for a run without questions, so the orchestrator filled every fie
 
 - Topic: strength of the shooting strategy.
 - Goal / primary metric: mean shots to sink the fleet over 10,000 games of seed set A, lower is better. Also report the median, the p95, the mean of the worst 5%, and the win rate against the reference.
-- Status: setup.
+- Status: turn 000 done (baseline). Next: turn 001.
 - Turn budget: 20 project turns, see `../ROADMAP.md` for the count.
 - Constants (fixed for every turn): release build (`cargo build --release`), `bench --games 10000`, set A to choose, set B to confirm, 4 threads for strength, `--threads 1` for speed, machine with 4 cores and 15 GB RAM.
 - Seed/input protocol: the boards come from fixed seeds, and the benchmark has no cache, so every run plays every game. The benchmark is deterministic: the same command gives the same shot counts. A repeat run therefore measures nothing new about strength. The check against luck is the second seed set.
@@ -32,7 +32,7 @@ The user asked for a run without questions, so the orchestrator filled every fie
   3. The strategy gets only a `Knowledge` (shots and answers). It does not reach a `Fleet` or `TargetBoard` by any path.
   4. Speed: p95 of the time for one move is under 100 ms in every phase (`shots 1-15`, `16-40`, `41+`), measured with `--threads 1`.
 - Noise band: for strength, the paired standard error of the game-by-game difference on the same boards, printed by the benchmark. KEEP needs a gain of more than 3 standard errors on set A and more than 2 on set B, with the same sign. Inside that = tie = discard. For speed, the band comes from the repeat runs of turn 000.
-- Canonical baseline (turn 000): pending.
+- Canonical baseline (turn 000), 10,000 games: `random` 95.36 (set A) / 95.37 (set B); `hunt` 66.33 / 65.95; `hunt-parity` 61.06 / 61.16. All p95 move times under 0.002 ms. The benchmark repeats byte for byte, with any thread count. Paired standard error of `hunt-parity` against `hunt`: 0.13 shots.
 - Current kept state: strategies `random`, `hunt`, `hunt-parity`. Reference to beat: `hunt-parity`.
 - Baseline artifacts kept on main: `docs/research/battleship/baseline/`.
 
@@ -92,7 +92,8 @@ Turn 000 is the baseline of the untouched project.
 
 ## Findings
 
-(none yet)
+- Turn 000: the benchmark is deterministic. With 10,000 paired games a difference under about 0.4 shots cannot be kept (3 standard errors of 0.13). The error is smaller for two strategies that make the same choices in most games.
+- Turn 000: at 10,000 games the gain of `hunt-parity` over `hunt` differed by 0.48 shots between set A and set B. With 400,000 games the sets agree (4.95 and 4.93). So one set alone can mislead by half a shot.
 
 ## Final report (required deliverable)
 
@@ -102,4 +103,4 @@ On completion: self-contained HTML at `docs/research/battleship/report/index.htm
 
 | Turn | Topic | Change (one line) | Before | After | Verdict |
 |------|-------|-------------------|--------|-------|---------|
-| - | - | setup complete, no turns yet | - | - | - |
+| 000 | strength | baseline, no code change | - | `hunt-parity` 61.06 (A) / 61.16 (B) | baseline |

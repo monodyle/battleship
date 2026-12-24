@@ -1,0 +1,46 @@
+# Notes on the autoresearch skill
+
+For the session that improves `skills/autoresearch/SKILL.md` in `monodyle/agentic-framework`.
+The skill is used as it is at commit `c367347`. Line numbers are from that commit.
+Each entry: the turn, the part of the skill used, what was in the way (with the line), what was done in its place and what it cost, and what worked.
+
+"Project turn" counts all turns of this run. "Research turn" is the number the skill gives (`turn-NNN`).
+
+## Setup (before project turn 3 / research turn 000)
+
+Part used: "Input contract", "Setup (once per topic)", `references/charter-template.md`, `references/turn-brief-template.md`.
+
+In the way:
+
+1. **No fallback for a missing `pi`.** Line 34: "Smoke-test the mechanism: create a test worktree, run `pi -p --approve --no-session "Reply with exactly: OK"` inside it". `pi` is not installed here. The user's prompt gave the fallback (`claude -p --model claude-opus-5-6`), the skill gives none. The skill also does not say what `--approve` must allow. My first try gave the sub-agent every permission with one flag, and the safety layer of this session refused the call. I then wrote an explicit list of allowed tools (file tools, `cargo`, `git`, the benchmark binary, common shell tools). Cost: about 10 minutes and one refused call. Wanted: one line that names the permissions a sub-agent needs (edit files in its worktree, run the project's build and measure commands, commit on its branch), so that any runner can be configured.
+2. **The noise band assumes a noisy metric.** Line 82: "Define a noise band from repeat runs (example: ±2 s)." Line 35: "N runs (default 3) of the constants setup, median as the canonical number." The strength benchmark here is deterministic: the same seeds give the same shot counts, so three runs are three copies and the band from repeat runs is 0. The real noise is the luck of the sample of boards. In its place: reference and candidate play the same boards, the band is the standard error of the game-by-game difference, and a second seed set confirms. Cost: none, but the skill would have accepted any difference at all as "beyond the noise band". Wanted: a rule for deterministic or seeded metrics (paired comparison on shared inputs, a held-out input set to confirm).
+3. **"Choose on one set, confirm on a second" has no place in the skill.** The user asked for it. The verdict rules (lines 68-70) know one measurement. I added it to the charter under "Scoring rules".
+4. **The contract has one topic and one metric.** Lines 22-23: "Topic", "Goal / primary metric - a number". This run has three metrics in turn (strength, speed, learning gain) and also build turns with no metric. I kept one charter and switch its "Current topic" section. Setup says "once per topic" (line 28), so a strict reading would create three research homes and three baselines. Wanted: a word on a project with several metrics, and on turns that add a missing part (tests first, no baseline).
+5. **`docs/research/<project>/` inside the project repo** (line 31) gives `docs/research/battleship/` in the `battleship` repo. Harmless, but the name level is empty of meaning when the research home is in the repo it studies.
+6. **Who commits the baseline artifacts?** Line 36 says to keep baseline artifacts in tracked paths. Line 47 says the sub-agent "Commits ONLY its own `progression/turn-NNN.md` and `turn-NNN.patch`". For turn 000 I told the sub-agent to commit the two baseline files as well.
+7. **The brief template is written for a long-running service on Windows.** Lines such as "Leave the service running for the next turn", "Git Bash has no `bc`", "Environment gates ... If a gate fails, poll every 15 s", "A run with the same input as an earlier run can return from a cache in about 0 s", and "service state (pid, flags, footprint)" do not apply to a command-line benchmark. I deleted them by hand for each brief. About a third of the template went. Wanted: mark these as optional blocks.
+
+Worked well:
+
+- The charter template. Filling "Constants", "Guard metric", and "Noise band" before any code forced the decisions on seeds and on the speed guard early.
+- "Ask for ALL missing fields in ONE message" (line 19) turned cleanly into "fill all fields and record the choices" for a run without the user.
+- The smoke test (line 34). It caught the permission problem before a real turn was spent.
+- Turn 000 as a pure baseline with no code change.
+
+## Project turn 3 / research turn 000: baseline
+
+Part used: "Setup" steps 5 and 6, "Turn process", the brief template, "Verdict rules", cleanup.
+
+In the way:
+
+1. **Line 35, "N runs (default 3) ... median as the canonical number".** As expected, the three strength runs were byte-identical. The sub-agent used the three runs for what they could show: that the benchmark is deterministic and that the thread count does not matter. The median of three had no meaning. It then found the useful number on its own: the paired standard error (0.13 shots at 10,000 games), and from it the smallest gain that can pass. Wanted in the skill: "state the smallest difference the protocol can detect" as an output of turn 000.
+2. **Line 84, "Record environment readings (free RAM, VRAM, disk) before and during every run".** For a CPU benchmark of a few seconds this is ritual. The one reading that mattered was the load average before a timing run. Cost: a table in the checkpoint that nobody needs.
+3. **The verdict rules (lines 68-69) have no word for a baseline turn.** Turn 000 is neither KEEP nor DISCARD. I wrote "baseline accepted".
+4. **Runner permissions again.** The sub-agent could not redirect output into a file (`> file`) and copied the benchmark output into the baseline files through its write tool. The files are right, but a transcription is weaker evidence than a redirect. Later briefs name `--dump FILE` and `git diff --output=FILE`. This is a cost of the allow-list from the setup note 1, not of the skill text.
+
+Worked well:
+
+- "If a number surprises you, find the cause before you report it" (brief template). The sub-agent saw that the gain of `hunt-parity` differed by 0.48 shots between the two seed sets, ran 400,000 games of each, and showed it was luck. That finding now sets the rule for small effects.
+- The "Next step" section of the checkpoint. It named the same hypothesis as the roadmap and added a point I had missed: break ties by a fixed rule so that close variants share their luck.
+- The "Orchestrator review" section appended to the checkpoint copy. It is the natural place for protocol changes.
+- A sub-agent wall time of about 6 minutes for the whole baseline.
