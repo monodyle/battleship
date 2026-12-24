@@ -140,3 +140,20 @@ Worked well:
 - The brief said "tell me in the checkpoint if you had to touch other files". The sub-agent listed three, and the patch still applied.
 - The request to keep trial programs in the repo: the mixing sweep is a command now (`src/cli/mixing.rs`).
 - 400,000-game runs for a guard of 0.2 shots. At 10,000 games the cost read +0.21 with an error of 0.11, which would have been a coin flip on the guard.
+
+## Project turn 17 / research turn 006: playouts (KEEP, not as default)
+
+Part used: "Turn process", the brief template, guard metric, "Verdict rules".
+
+In the way:
+
+1. **"Keep" has one meaning in the skill, and this turn needed two.** The skill line: "KEEP: primary metric improved beyond noise band AND guard passed". The candidate passed both, and it still should not replace the kept state, because a goal outside the topic (an opponent who learns the bot) is worse with it. I kept it as an entry in the list of strategies and left the default alone. Cost: a paragraph in the review. Wanted: a third verdict, "keep beside the reference", for a candidate that wins the topic metric and is unfit as the product default.
+2. **The speed guard reads a different number when a second turn runs on the machine.** I started the next sub-agent while I re-ran set B. The p95 went from about 50 ms to 93 ms and my first run hit its time limit. The skill says to hold constants fixed and does not name machine load as one. Cost: one lost run of 25 minutes and a repeat of the speed check on an idle machine. The next sub-agent could not meet the brief's rule "wait until the load is under 1.0" either.
+3. **A guard on a p95 hides the tail.** The guard passed at 49 to 60 ms while single moves took 0.2 to 0.3 s. The sub-agent reported the maximum because the brief said "Report the max too". The skill's guard is one number with one limit.
+
+Wrong verdict by the skill: none. Its rule says KEEP, and the code is kept; the choice of default is outside the rule.
+
+Worked well:
+
+- "If a number surprises you, find the cause before you report it." The sub-agent built a judge with 20 times less noise and checked it against played games before it used it.
+- Set B once on frozen code, with the hash of the dump in the checkpoint. My run gave the same shot counts.

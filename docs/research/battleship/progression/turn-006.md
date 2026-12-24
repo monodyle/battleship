@@ -256,3 +256,21 @@ Use the judged difference (`battleship playout`) to choose settings. It needs ab
 ## Resume note
 
 The turn is complete when the commit exists. If it is missing: run `cargo test --release` and the set A command above, and compare the SHA-256 of the dump. If it matches, only the commit is missing.
+
+## Orchestrator review
+
+Ruling: **KEEP** as a strategy in the list. `playout` is the strongest shooter measured on uniform layouts. It is not the default of the bot or of the helper.
+
+Checked:
+
+- I applied the patch and ran `cargo test --release`: 131 pass (128 before).
+- I ran `bench --games 10000 --set B --strategies density,playout` myself: 44.27 -> 43.92, difference -0.353 +-0.067 (z = -5.3), no illegal shot. The shot counts match the sub-agent's run exactly.
+- Speed, my own run on one thread with the machine idle (800 games of set B): highest p95 59.5 ms (shots 1 to 15), slowest move 285 ms. The sub-agent measured 48.7 ms and 184 ms on set A. The load was 1.7 when my run began, so my numbers are the upper ones.
+- My first set B run shared the machine with another job. There the p95 of shots 1 to 15 read 93 ms and one move took 1.2 s. So the speed numbers hold for an idle machine only.
+
+Corrected interpretation:
+
+- The guard is "p95 under 100 ms" and it passes at about half the limit (49 to 60 ms). Single moves reach 0.2 to 0.3 s. For a person in a live battle that is still an answer at once, but the margin is far smaller than for `density` (0.01 ms).
+- The gain is 0.35 shots of 44, or one point of win rate against `density`. It costs 600 lines of code and makes `tests/strategies.rs` take 4 minutes. It is kept for the record of goal 1, "best strategy found and measured".
+- Why it is not the default: it has no random choice, so a learning opponent can hide from it as from `density` (turn 004), and that costs about 5 shots against 0.35 gained. Playouts on top of `density-mixed`, or with remembered weights, are not measured.
+- Set A was used to choose the settings (games 0 to 4299). Set B is the clean number: -0.35.

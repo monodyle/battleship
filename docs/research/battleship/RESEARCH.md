@@ -124,6 +124,10 @@ Turn 000 is the baseline of the untouched project.
 - Turn 005: `density-mixed` (while hunting, a random choice among cells within 10% of the best score, one checkerboard colour per game, a random lean to the border; a found ship is finished as before) takes back what a learning opponent wins from a fixed search. Shots the bot needs against `learner`: 49.67 -> 44.54 (set A), 49.55 -> 44.40 (set B). Cost on uniform layouts: +0.07 +-0.02 shots (400,000 games, each set; my 100,000-game run of set B: +0.12 +-0.03).
 - Turn 005: about 60% of that gain exists because the mixed search stays under the learner's own test for a pattern. With the test off the gain is about 2.1 shots, and a careful hider could still win at least 3.8 shots, 4.4 when it picks from 100 layouts (side runs of the sub-agent).
 - Turn 005: the border lean makes the unknown-opponent bot better against `edges` (46.16 -> 45.77 on set B) and worse against `centre` (42.45 -> 43.64). With memory most of the loss goes (41.10 -> 41.63).
+- Turn 006: one step of playouts on top of `density` saves 0.35 shots: 44.06 -> 43.72 (set A), 44.27 -> 43.92 (set B), z = -5.0 / -5.3 at 10,000 games. The gain sits in shots 16 to 40, both while hunting and while finishing a ship. After shot 40 playouts add nothing. More layouts or more candidates add little (judged gain -0.40 to -0.44 at twice the time).
+- Turn 006: with a sample of layouts a margin is needed. Without one, noise picks another cell than `density` in most hunting shots and the gain goes.
+- Turn 006: a low-noise judge for shooting changes. The gain of a shooter over `density` is the sum over its moves of what each move saves when `density` plays on; each term is estimated on fresh layouts. Standard error 0.02 at 300 games, against 0.4 for played games. Checked against 3,000 played games (-0.50 +-0.12 played, -0.37 judged). Command: `battleship playout`.
+- Turn 006: speed. p95 per move 49 ms (sub-agent, set A) and 60 ms (my run, set B) on one thread; single moves up to 0.3 s. On a busy machine the p95 doubles.
 
 ## Final report (required deliverable)
 
@@ -139,3 +143,4 @@ On completion: self-contained HTML at `docs/research/battleship/report/index.htm
 | 003 | learning | weights per placement from the remembered layouts, in `density`; old games fade | gain 0 | soft habits +0.6 to +1.4 shots, exact repeats +23, no habit -0.02 / 0.00 (A / B) | KEEP |
 | 004 | learning | place the fleet where the remembered search of the opponent comes last (best of 20 layouts, gated by a test for a pattern) | gain 0 | `scanner` +6.14 / +6.19 shots for the opponent (A / B), `density` +5.56 / +5.62, random searchers 0.00 | KEEP |
 | 005 | learning | `density-mixed` as the default: random choice among near-best cells while hunting | 49.67 (A) / 49.55 (B) shots against `learner` | 44.54 (A) / 44.40 (B); uniform layouts +0.07 to +0.12 shots | KEEP |
+| 006 | strength | `playout`: play fitting layouts to the end with `density` for the best few cells | 44.06 (A) / 44.27 (B) | 43.72 (A) / 43.92 (B); p95 per move 49 to 60 ms | KEEP (in the list; default unchanged) |
