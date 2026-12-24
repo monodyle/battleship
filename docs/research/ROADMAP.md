@@ -26,7 +26,7 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 | 3 | improve (research turn 000) | Baseline of the simple strategies, no code change | 10,000 games: `hunt-parity` 61.06 shots on set A, 61.16 on set B. The benchmark repeats exactly. Smallest gain that can be kept: about 0.4 shots. |
 | 4 | improve (research turn 001) | `density`: count where each ship afloat can lie, shoot the most likely cell (Berry's method) | KEEP. 61.06 -> 44.06 shots on set A, 61.16 -> 44.27 on set B (10,000 games each). 44.28 over 400,000 games. p95 per move 0.006 ms. |
 | 5 | build | Battle helper: `battleship assist`. The person enters m, h, or s <ship> and gets the next shot; undo, board, new game, start from a list of shots | 49 tests pass (12 new). A full game through the helper works; the helper prints the think time of each answer, under 0.05 ms with `density`. Played as a user: see the new pain points in the list above. |
-| 6 | build | Full game as a bot: `battleship play`. The bot places its ships, shoots, and answers shots. The person's fleet is random, typed in, or kept on paper (`--paper`) | 59 tests pass (10 new). Two bots play the same game through the bot interface and through the arena, with the same winner. |
+| 6 | build | Full game as a bot: `battleship play`. The bot places its ships, shoots, and answers shots. The person's fleet is random, typed in, or kept on paper (`--paper`) | 62 tests pass (13 new). In a paper game a wrong answer can be taken back with `u`. Two bots play the same game through the bot interface and through the arena, with the same winner. |
 
 ## Sources
 

@@ -60,6 +60,7 @@ fn two_bots_play_a_full_legal_game() {
         // Exactly one side has lost, and the winner sank all 17 cells.
         assert_eq!((a.has_won(), b.has_lost()), (a_wins, a_wins));
         assert_eq!((b.has_won(), a.has_lost()), (!a_wins, !a_wins));
+        assert_eq!((a.illegal_shots(), b.illegal_shots()), (0, 0));
         let winner = if a_wins { &a } else { &b };
         assert_eq!(winner.knowledge().hit_count(), 17);
         // The same game through the arena has the same winner.
@@ -70,6 +71,7 @@ fn two_bots_play_a_full_legal_game() {
             fleet_b,
         );
         assert_eq!(again.winner == Player::First, a_wins, "seed {seed}");
+        assert_eq!((again.first.illegal, again.second.illegal), (0, 0));
     }
 }
 
@@ -95,11 +97,14 @@ fn cells_of(fleet: &Fleet) -> Vec<Cell> {
 #[test]
 fn a_person_can_win_on_screen() {
     let bot = bot(3);
-    let targets = cells_of(bot.fleet());
+    // The bot does not show its fleet during the game.
+    assert!(bot.fleet().is_none());
+    let targets = cells_of(&fleet(3));
     let human_fleet = fleet(99);
     let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet };
     let (mut game, opening) = Game::new(bot, human, false);
-    assert_eq!(opening, "");
+    // The opening shows the boards; the bot has not shot.
+    assert!(opening.contains("Your shots at my fleet") && !opening.contains("I shoot"), "{opening}");
     let mut text = String::new();
     for (i, cell) in targets.iter().enumerate() {
         assert_eq!(game.turn(), Turn::HumanShoots);
@@ -114,6 +119,7 @@ fn a_person_can_win_on_screen() {
     assert!(text.contains("You win after 17 shots"), "{text}");
     assert!(text.contains("My fleet was"), "{text}");
     assert_eq!(game.bot().knowledge().shots_fired(), 16);
+    assert_eq!(game.bot().fleet(), Some(&fleet(3)));
 }
 
 #[test]
@@ -144,10 +150,13 @@ fn the_bot_can_win_against_a_fleet_on_paper() {
     let mut referee = TargetBoard::new(paper);
     let the_bot = bot(5);
     // The person shoots only water, so the bot must win.
-    let water: Vec<Cell> = Cell::all().filter(|c| the_bot.fleet().occupied() & c.bit() == 0).collect();
+    let water: Vec<Cell> = Cell::all().filter(|c| fleet(5).occupied() & c.bit() == 0).collect();
     let mut next_human_shot = water.into_iter();
     let (mut game, opening) = Game::new(the_bot, Human::OnPaper, true);
-    assert!(opening.contains("I shoot "), "{opening}");
+    // The boards in the opening come before the first shot and are empty.
+    let shot_at = opening.find("I shoot ").expect("the bot shoots first");
+    let rows = opening[..shot_at].lines().filter(|l| l.trim_start().starts_with(|ch: char| ch.is_ascii_digit()));
+    assert!(rows.clone().count() == 20 && rows.flat_map(|l| l.split_whitespace().skip(1)).all(|s| s == "."), "{opening}");
     loop {
         match game.turn() {
             Turn::BotWaits(cell) => {
@@ -192,4 +201,120 @@ fn the_loop_plays_from_a_stream_of_lines() {
     assert_eq!(text.matches("I shoot ").count(), 2, "{text}");
     assert_eq!(game.bot().incoming().len(), 2);
     assert!(text.contains("Your shots at my fleet"));
+}
+
+/// Answers the bot's shots truthfully from a hidden fleet, as a person would.
+fn truthful(referee: &mut TargetBoard, cell: Cell) -> String {
+    match referee.fire(cell).unwrap() {
+        Outcome::Miss => "m".to_string(),
+        Outcome::Hit => "h".to_string(),
+        Outcome::Sunk(kind) => format!("s {kind}"),
+    }
+}
+
+#[test]
+fn a_slip_on_paper_can_be_taken_back_one_turn_later() {
+    // The person answers the bot's first shot wrongly, shoots, sees the
+    // bot's next shot, and only then notices the slip.
+    let mut referee = TargetBoard::new(fleet(7));
+    let (mut game, _) = Game::new(bot(5), Human::OnPaper, true);
+    let Turn::BotWaits(first) = game.turn() else { panic!() };
+    let truth = truthful(&mut referee, first);
+    let slip = if truth == "m" { "h" } else { "m" };
+    game.handle(slip).unwrap();
+    assert_eq!(game.turn(), Turn::HumanShoots);
+    game.handle("A1").unwrap();
+    let Turn::BotWaits(second) = game.turn() else { panic!() };
+    assert_ne!(first, second);
+
+    let text = game.handle("u").unwrap();
+    assert!(text.contains(&format!("Took back {first}")), "{text}");
+    assert_eq!(game.turn(), Turn::BotWaits(first));
+    assert_eq!(game.bot().knowledge().shots_fired(), 0);
+    // The corrected answer goes to the first shot. Then the bot shoots
+    // again, because the person has had their turn already.
+    game.handle(&truth).unwrap();
+    assert_eq!(game.bot().knowledge().shots_fired(), 1);
+    assert_eq!(game.bot().knowledge().history()[0].0, first);
+    assert!(matches!(game.turn(), Turn::BotWaits(_)), "{:?}", game.turn());
+    assert_eq!(game.bot().incoming().len(), 1);
+
+    // From here the game runs to the right end: the person shoots water.
+    let water: Vec<Cell> = Cell::all().filter(|c| fleet(5).occupied() & c.bit() == 0 && c.index() != 0).collect();
+    let mut water = water.into_iter();
+    loop {
+        match game.turn() {
+            Turn::BotWaits(cell) => {
+                let answer = truthful(&mut referee, cell);
+                game.handle(&answer).unwrap();
+            }
+            Turn::HumanShoots => {
+                game.handle(&water.next().unwrap().to_string()).unwrap();
+            }
+            Turn::Over { human_won } => {
+                assert!(!human_won);
+                break;
+            }
+        }
+    }
+    assert!(referee.all_sunk());
+    // The bot never shot more than one cell ahead of the person.
+    let (bot_shots, human_shots) = (game.bot().knowledge().shots_fired(), game.bot().incoming().len());
+    assert!(bot_shots == human_shots || bot_shots == human_shots + 1, "{bot_shots} against {human_shots}");
+}
+
+#[test]
+fn undo_on_the_persons_turn_asks_the_same_shot_again() {
+    let (mut game, _) = Game::new(bot(5), Human::OnPaper, true);
+    let Turn::BotWaits(first) = game.turn() else { panic!() };
+    game.handle("m").unwrap();
+    assert_eq!(game.turn(), Turn::HumanShoots);
+    game.handle("u").unwrap();
+    assert_eq!(game.turn(), Turn::BotWaits(first));
+    game.handle("h").unwrap();
+    // The person still has their turn: no extra shot for the bot.
+    assert_eq!(game.turn(), Turn::HumanShoots);
+    assert_eq!(game.bot().knowledge().history(), [(first, Outcome::Hit)]);
+    // Nothing more to take back after one more undo.
+    game.handle("u").unwrap();
+    assert!(game.handle("u").unwrap().starts_with('!'));
+    // On screen there is nothing to take back.
+    let human_fleet = fleet(11);
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet };
+    let (mut game, _) = Game::new(bot(8), human, false);
+    game.handle("A1").unwrap();
+    assert!(game.handle("u").unwrap().starts_with('!'));
+}
+
+#[test]
+fn a_mistaken_last_answer_on_paper_can_be_taken_back_in_the_loop() {
+    // Script a whole paper game in which the person shoots water, then add a
+    // wrong "sunk" at the end... simpler: the first sinking answer cannot end
+    // the game, so check the loop on a real ending: after the bot wins, `u`
+    // reopens the game and a new final answer ends it again.
+    let mut referee = TargetBoard::new(fleet(7));
+    let (mut probe, _) = Game::new(bot(5), Human::OnPaper, true);
+    let water: Vec<Cell> = Cell::all().filter(|c| fleet(5).occupied() & c.bit() == 0).collect();
+    let mut water = water.into_iter();
+    let mut lines = Vec::new();
+    loop {
+        let line = match probe.turn() {
+            Turn::BotWaits(cell) => truthful(&mut referee, cell),
+            Turn::HumanShoots => water.next().unwrap().to_string(),
+            Turn::Over { .. } => break,
+        };
+        probe.handle(&line).unwrap();
+        lines.push(line);
+    }
+    let last = lines.last().unwrap().clone();
+    assert!(last.starts_with("s "));
+    // Replay through the loop, take the last answer back, and give it again.
+    let script = format!("{}\nu\n{last}\n\n", lines.join("\n"));
+    let (game, opening) = Game::new(bot(5), Human::OnPaper, true);
+    let mut out = Vec::new();
+    let game = run_loop(game, &opening, script.as_bytes(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches("I win after").count(), 2, "{text}");
+    assert_eq!(text.matches("Took back").count(), 1);
+    assert_eq!(game.turn(), Turn::Over { human_won: false });
 }

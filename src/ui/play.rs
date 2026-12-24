@@ -14,6 +14,7 @@ Enter a cell to shoot, like E5.
 When the bot shoots and your fleet is on paper, answer m (miss), h (hit),
 or s <ship> (sunk: carrier, battleship, cruiser, submarine, destroyer).
 Other commands:  b  show the boards    ?  this help    q  quit
+                 u  take back your last answer to a shot of the bot (fleet on paper)
 ";
 
 /// Where the person's fleet is.
@@ -37,12 +38,17 @@ pub struct Game {
     bot: Bot,
     human: Human,
     turn: Turn,
+    /// After an undo: the bot was waiting for an answer to a later shot, so
+    /// it shoots again once the corrected answer is in.
+    bot_owes_a_shot: bool,
 }
 
 impl Game {
+    /// Starts a game. The text shows the boards and, if the bot moves
+    /// first, its first shot.
     pub fn new(bot: Bot, human: Human, bot_first: bool) -> (Game, String) {
-        let mut game = Game { bot, human, turn: Turn::HumanShoots };
-        let mut text = String::new();
+        let mut game = Game { bot, human, turn: Turn::HumanShoots, bot_owes_a_shot: false };
+        let mut text = game.boards();
         if bot_first {
             game.bot_shoots(&mut text);
         }
@@ -66,6 +72,7 @@ impl Game {
             "q" | "quit" | "exit" => return None,
             "?" | "help" => return Some(HELP.to_string()),
             "b" | "board" | "boards" => return Some(self.boards()),
+            "u" | "undo" => return Some(self.undo()),
             _ => {}
         }
         match self.turn {
@@ -118,7 +125,9 @@ impl Game {
 
     fn bot_hears(&mut self, cell: Cell, outcome: Outcome, text: &mut String) {
         if let Err(error) = self.bot.hear(cell, outcome) {
-            text.push_str(&format!("! {cell} {outcome}: {error}. Please check your board and answer again.\n"));
+            text.push_str(&format!(
+                "! {cell} {outcome}: {error}. Check your board and answer again. If an earlier answer was wrong, u takes back the last one.\n"
+            ));
             self.turn = Turn::BotWaits(cell);
             return;
         }
@@ -132,8 +141,38 @@ impl Game {
         if self.bot.has_won() {
             self.turn = Turn::Over { human_won: false };
             text.push_str(&self.ending());
+        } else if std::mem::take(&mut self.bot_owes_a_shot) {
+            self.bot_shoots(text);
         } else {
             self.turn = Turn::HumanShoots;
+        }
+    }
+
+    /// True when the person answers the bot's shots by hand.
+    pub fn on_paper(&self) -> bool {
+        matches!(self.human, Human::OnPaper)
+    }
+
+    /// Takes back the person's last answer to a shot of the bot. Only with
+    /// the fleet on paper: on screen the program answers, and it makes no slips.
+    fn undo(&mut self) -> String {
+        if !self.on_paper() {
+            return "! There is nothing to take back: the program answers the bot's shots.\n".to_string();
+        }
+        if self.turn == (Turn::Over { human_won: true }) {
+            return "The game is over. q quits.\n".to_string();
+        }
+        // If the bot waits for an answer, its open shot has no answer yet:
+        // the answer to take back belongs to the shot before, and the open
+        // shot is asked again afterwards.
+        let was_waiting = matches!(self.turn, Turn::BotWaits(_));
+        match self.bot.unhear() {
+            None => "! There is no answer to take back.\n".to_string(),
+            Some((cell, outcome)) => {
+                self.bot_owes_a_shot = was_waiting || self.bot_owes_a_shot;
+                self.turn = Turn::BotWaits(cell);
+                format!("Took back {cell}: {outcome}. I shot {cell}. What is the answer? (m, h, s <ship>)\n")
+            }
         }
     }
 
@@ -141,10 +180,8 @@ impl Game {
         let human_won = self.turn == Turn::Over { human_won: true };
         let shots = if human_won { self.bot.incoming().len() } else { self.bot.knowledge().shots_fired() };
         let who = if human_won { "You win" } else { "I win" };
-        format!(
-            "\n{who} after {shots} shots. My fleet was:\n{}",
-            fleet_board(self.bot.fleet(), self.bot.incoming())
-        )
+        let fleet = self.bot.fleet().expect("the game is over");
+        format!("\n{who} after {shots} shots. My fleet was:\n{}", fleet_board(fleet, self.bot.incoming()))
     }
 
     /// Both boards as text.
@@ -210,6 +247,7 @@ pub fn parse_fleet(text: &str) -> Result<Fleet, String> {
 }
 
 /// Runs a game on a stream of lines until it ends, `q`, or the end of the input.
+/// `opening` is the text from [`Game::new`].
 pub fn run_loop(
     mut game: Game,
     opening: &str,
@@ -217,16 +255,30 @@ pub fn run_loop(
     mut output: impl Write,
 ) -> std::io::Result<Game> {
     writeln!(output, "Battleship against the bot. Enter a cell to shoot, like E5. ? shows the commands.\n")?;
-    write!(output, "{}{opening}", game.boards())?;
+    write!(output, "{opening}")?;
     let mut bytes = Vec::new();
-    while !matches!(game.turn(), Turn::Over { .. }) {
-        prompt(&game, &mut output)?;
+    loop {
+        match game.turn() {
+            Turn::Over { human_won: false } if game.on_paper() => {
+                // The last answer ended the game. If it was a slip, it can
+                // still be taken back.
+                write!(output, "u takes back your last answer; anything else ends the game> ")?;
+                output.flush()?;
+            }
+            Turn::Over { .. } => break,
+            _ => prompt(&game, &mut output)?,
+        }
         bytes.clear();
         if input.read_until(b'\n', &mut bytes)? == 0 {
             break;
         }
         // Bytes that are not text become a line the game does not understand.
-        match game.handle(&String::from_utf8_lossy(&bytes)) {
+        let line = String::from_utf8_lossy(&bytes);
+        let over = matches!(game.turn(), Turn::Over { .. });
+        if over && !matches!(line.trim().to_ascii_lowercase().as_str(), "u" | "undo") {
+            break;
+        }
+        match game.handle(&line) {
             None => break,
             Some(text) => write!(output, "{text}")?,
         }

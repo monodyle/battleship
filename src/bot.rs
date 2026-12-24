@@ -29,6 +29,7 @@ pub struct Bot {
     /// What the bot knows about the opponent's board.
     knowledge: Knowledge,
     pending: Option<Cell>,
+    illegal: usize,
 }
 
 impl Bot {
@@ -40,6 +41,7 @@ impl Bot {
             own_fleet: fleet,
             knowledge: Knowledge::new(),
             pending: None,
+            illegal: 0,
         }
     }
 
@@ -56,7 +58,8 @@ impl Bot {
         }
         let mut cell = self.shooter.next_shot(&self.knowledge);
         if self.knowledge.is_shot(cell) {
-            // A strategy must not do this. Stay legal all the same.
+            // A strategy must not do this. Count it and stay legal.
+            self.illegal += 1;
             cell = self.knowledge.open_cells().next().expect("an open cell");
         }
         self.pending = Some(cell);
@@ -70,10 +73,17 @@ impl Bot {
         Ok(())
     }
 
-    /// Takes back the last answer, to correct a slip.
+    /// Takes back the last answer, to correct a slip. The shot it belonged
+    /// to is the bot's open shot again, and waits for a new answer.
     pub fn unhear(&mut self) -> Option<(Cell, Outcome)> {
-        self.pending = None;
-        self.knowledge.undo()
+        let (cell, outcome) = self.knowledge.undo()?;
+        self.pending = Some(cell);
+        Some((cell, outcome))
+    }
+
+    /// Shots the strategy asked for that were not legal. Must be 0.
+    pub fn illegal_shots(&self) -> usize {
+        self.illegal
     }
 
     /// The opponent shoots at the bot. Returns the bot's answer.
@@ -101,9 +111,10 @@ impl Bot {
         self.own.history()
     }
 
-    /// The bot's own fleet. Show it only when the game is over.
-    pub fn fleet(&self) -> &Fleet {
-        &self.own_fleet
+    /// The bot's own fleet, once the game is over. `None` before that, so
+    /// that nothing can show it early.
+    pub fn fleet(&self) -> Option<&Fleet> {
+        (self.has_won() || self.has_lost()).then_some(&self.own_fleet)
     }
 }
 
