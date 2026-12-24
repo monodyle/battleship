@@ -1,7 +1,7 @@
 use super::Args;
 use crate::learnbench::{mean_se, run, SeriesResult};
 use crate::learner::LearnConfig;
-use crate::opponent::KINDS;
+use crate::opponent::{KINDS, SWITCH_AT};
 
 pub fn run_command(mut args: Args) -> Result<(), String> {
     let series: usize = args.take("series", 200)?;
@@ -27,6 +27,12 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
         with.use_shots = false;
     }
     args.finish()?;
+    if !(0.0..=1.0).contains(&with.keep) {
+        return Err("--keep must be a number from 0 to 1".to_string());
+    }
+    if names.iter().any(|n| n == "switcher") && games <= SWITCH_AT {
+        return Err(format!("the switcher changes habits after {SWITCH_AT} games: use --games above {SWITCH_AT} or leave it out"));
+    }
     if series < 2 || games < 2 {
         return Err("--series and --games must be at least 2".to_string());
     }
@@ -53,7 +59,10 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
         rows.push((name.clone(), pairs));
     }
     let half = games / 2;
-    println!("\nSecond half of each series only (games {} to {games}), where the memory is fuller:", half + 1);
+    println!("\nSecond half of each series only (games {} to {games}), where the memory is fuller.", half + 1);
+    if names.iter().any(|n| n == "switcher") {
+        println!("The switcher changes habits after game {SWITCH_AT}: from then on the memory holds the old habit.");
+    }
     for (name, pairs) in &rows {
         println!("{:<11} {}", name, summary(pairs, half, games));
     }

@@ -3,6 +3,7 @@
 //! searches in the same order, can be learned; one without habits cannot.
 
 use crate::engine::{Cell, Fleet, CELLS, SIZE};
+use crate::engine::Outcome;
 use crate::strategy::{by_name, Knowledge, Shooter};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -13,11 +14,11 @@ use rand::{Rng, RngCore, SeedableRng};
 pub enum PlaceHabit {
     /// No habit: every legal layout has the same chance.
     Uniform,
-    /// Likes the border of the board.
+    /// Tends to the border of the board.
     Edges,
-    /// Likes the middle of the board.
+    /// Tends to the middle of the board.
     Centre,
-    /// Likes one quarter of the board. Which one is personal.
+    /// Tends to one quarter of the board. Which one is personal.
     Corner,
     /// Has three favourite layouts and picks one of them.
     Favourites,
@@ -26,7 +27,8 @@ pub enum PlaceHabit {
 /// How an opponent searches for ships.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum ShootHabit {
-    /// No habit: random search on every second cell, then around each hit.
+    /// No habit: a new random search order in every game, on every second
+    /// cell first (which half is random too), then around each hit.
     Random,
     /// Searches the cells in the same personal order in every game, then
     /// around each hit.
@@ -51,14 +53,14 @@ pub struct Kind {
 pub const SWITCH_AT: usize = 25;
 
 pub const KINDS: &[Kind] = &[
-    Kind { name: "none", about: "no habits: uniform layouts, random search", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "edges", about: "ships on the border of the board", place: PlaceHabit::Edges, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "centre", about: "ships in the middle of the board", place: PlaceHabit::Centre, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "corner", about: "ships in one quarter of the board", place: PlaceHabit::Corner, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "favourites", about: "one of three favourite layouts", place: PlaceHabit::Favourites, place_later: None, shoot: ShootHabit::Random },
+    Kind { name: "none", about: "no habits: uniform layouts, a new random search in every game", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Random },
+    Kind { name: "edges", about: "tends to put ships on the border (the best of 6 random layouts)", place: PlaceHabit::Edges, place_later: None, shoot: ShootHabit::Random },
+    Kind { name: "centre", about: "tends to put ships near the middle (the best of 6 random layouts)", place: PlaceHabit::Centre, place_later: None, shoot: ShootHabit::Random },
+    Kind { name: "corner", about: "tends to put ships in one quarter of the board (the best of 6)", place: PlaceHabit::Corner, place_later: None, shoot: ShootHabit::Random },
+    Kind { name: "favourites", about: "always one of three favourite layouts", place: PlaceHabit::Favourites, place_later: None, shoot: ShootHabit::Random },
     Kind { name: "scanner", about: "uniform layouts, the same search order in every game", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::FixedOrder },
     Kind { name: "density", about: "uniform layouts, shoots with the density strategy", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Density },
-    Kind { name: "switcher", about: "ships on the border for 25 games, then in the middle", place: PlaceHabit::Edges, place_later: Some(PlaceHabit::Centre), shoot: ShootHabit::Random },
+    Kind { name: "switcher", about: "tends to the border for 25 games, then to the middle", place: PlaceHabit::Edges, place_later: Some(PlaceHabit::Centre), shoot: ShootHabit::Random },
 ];
 
 /// One opponent: a kind and a personality. The personality fixes the
@@ -80,14 +82,8 @@ impl Opponent {
         let mut rng = StdRng::seed_from_u64(personality ^ 0x0bb0_7e47);
         let favourites = (0..3).map(|_| Fleet::random(&mut rng)).collect();
         let quarter = (rng.gen(), rng.gen());
-        // The personal search order: every second cell first, as a careful
-        // player would, each half in a personal order.
-        let mut even: Vec<Cell> = Cell::all().filter(|c| (c.row() + c.col()) % 2 == 0).collect();
-        let mut odd: Vec<Cell> = Cell::all().filter(|c| (c.row() + c.col()) % 2 == 1).collect();
-        even.shuffle(&mut rng);
-        odd.shuffle(&mut rng);
-        even.extend(odd);
-        Some(Opponent { kind, favourites, quarter, order: even })
+        let order = random_search_order(&mut rng);
+        Some(Opponent { kind, favourites, quarter, order })
     }
 
     fn habit_at(&self, game: usize) -> PlaceHabit {
@@ -105,9 +101,11 @@ impl Opponent {
                 .map(|c| {
                     let on_edge = c.row() == 0 || c.col() == 0 || c.row() == SIZE - 1 || c.col() == SIZE - 1;
                     let in_quarter = (c.row() < SIZE / 2) == self.quarter.0 && (c.col() < SIZE / 2) == self.quarter.1;
+                    // Twice the distance from the middle of the board, by rows plus columns.
+                    let from_middle = (2 * c.row() as i32 - 9).abs() + (2 * c.col() as i32 - 9).abs();
                     match habit {
                         PlaceHabit::Edges => i32::from(on_edge),
-                        PlaceHabit::Centre => -i32::from(on_edge),
+                        PlaceHabit::Centre => -from_middle,
                         PlaceHabit::Corner => i32::from(in_quarter),
                         PlaceHabit::Uniform | PlaceHabit::Favourites => 0,
                     }
@@ -124,30 +122,63 @@ impl Opponent {
         }
     }
 
+    /// The personal search order. Only a scanner uses it.
+    pub fn search_plan(&self) -> &[Cell] {
+        &self.order
+    }
+
     /// The shooter of this opponent for one game.
     pub fn shooter(&self, seed: u64) -> Box<dyn Shooter> {
         match self.kind.shoot {
-            ShootHabit::Random => by_name("hunt-parity", seed).expect("a known strategy"),
+            ShootHabit::Random => {
+                Box::new(Searcher { order: random_search_order(&mut StdRng::seed_from_u64(seed)) })
+            }
             ShootHabit::Density => by_name("density", seed).expect("a known strategy"),
-            ShootHabit::FixedOrder => Box::new(FixedOrder { order: self.order.clone() }),
+            ShootHabit::FixedOrder => Box::new(Searcher { order: self.order.clone() }),
         }
     }
 }
 
-/// Searches the cells in a fixed order, and shoots around each hit first.
-struct FixedOrder {
+/// A search order as a careful player would use: every second cell first,
+/// then the rest, each half in random order. Which half comes first is
+/// random too, so that the order has no pattern over many draws.
+fn random_search_order(rng: &mut StdRng) -> Vec<Cell> {
+    let first: usize = rng.gen_range(0..2);
+    let mut half = |parity: usize| -> Vec<Cell> {
+        let mut cells: Vec<Cell> = Cell::all().filter(|c| (c.row() + c.col()) % 2 == parity).collect();
+        cells.shuffle(rng);
+        cells
+    };
+    let mut order = half(first);
+    order.extend(half(1 - first));
+    order
+}
+
+/// Searches the cells in a given order, and shoots around each open hit
+/// first. When every hit belongs to a sunk ship, it goes back to the search
+/// and leaves the sunk ships alone.
+struct Searcher {
     order: Vec<Cell>,
 }
 
-impl Shooter for FixedOrder {
+impl Shooter for Searcher {
     fn next_shot(&mut self, knowledge: &Knowledge) -> Cell {
-        let target = knowledge
-            .history()
-            .iter()
-            .rev()
-            .filter(|(_, outcome)| outcome.is_hit())
-            .flat_map(|(cell, _)| cell.neighbors())
-            .find(|n| !knowledge.is_shot(*n));
+        // The hits since the last moment when all hits were on sunk ships.
+        let mut open_hits: Vec<Cell> = Vec::new();
+        let (mut hits, mut sunk_cells) = (0, 0);
+        for &(cell, outcome) in knowledge.history() {
+            if outcome.is_hit() {
+                open_hits.push(cell);
+                hits += 1;
+            }
+            if let Outcome::Sunk(kind) = outcome {
+                sunk_cells += kind.len();
+                if hits == sunk_cells {
+                    open_hits.clear();
+                }
+            }
+        }
+        let target = open_hits.iter().rev().flat_map(|cell| cell.neighbors()).find(|n| !knowledge.is_shot(*n));
         target
             .or_else(|| self.order.iter().copied().find(|c| !knowledge.is_shot(*c)))
             .expect("a cell is open while a ship is afloat")

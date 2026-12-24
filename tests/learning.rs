@@ -42,16 +42,35 @@ fn every_opponent_places_legal_fleets_and_shoots_legal_games() {
     assert!(Opponent::new("nobody", 1).is_none());
 }
 
+/// The mean number of ship cells in the inner 6x6 square over 400 layouts.
+fn mean_inner(kind: &str, games: std::ops::Range<usize>) -> f64 {
+    let opponent = Opponent::new(kind, 1).unwrap();
+    let mut rng = StdRng::seed_from_u64(2);
+    let inner = |fleet: &Fleet| {
+        Cell::all()
+            .filter(|c| fleet.occupied() & c.bit() != 0)
+            .filter(|c| (2..8).contains(&c.row()) && (2..8).contains(&c.col()))
+            .count() as u32
+    };
+    let n = 400;
+    let total: u32 = (0..n).map(|i| inner(&opponent.place(games.start + i % games.len(), &mut rng))).sum();
+    total as f64 / n as f64
+}
+
 #[test]
 fn the_placing_habits_show_in_the_layouts() {
-    // A uniform layout has about 5.2 of its 17 cells on the border.
-    let uniform = mean_edge("none", 0..20);
-    assert!((uniform - 5.2).abs() < 0.4, "{uniform}");
-    assert!(mean_edge("edges", 0..20) > uniform + 2.0);
-    assert!(mean_edge("centre", 0..20) < uniform - 2.0);
+    // A uniform layout has about 5.2 of its 17 cells on the border and
+    // about 7.4 in the inner 6x6 square.
+    let (border, inner) = (mean_edge("none", 0..20), mean_inner("none", 0..20));
+    assert!((border - 5.2).abs() < 0.4, "{border}");
+    assert!((inner - 7.4).abs() < 0.5, "{inner}");
+    assert!(mean_edge("edges", 0..20) > border + 2.0);
+    // "Centre" means near the middle, not only off the border.
+    assert!(mean_inner("centre", 0..20) > inner + 2.5, "{}", mean_inner("centre", 0..20));
+    assert!(mean_edge("centre", 0..20) < border - 2.0);
     // The habit changer: border first, middle after the switch.
-    assert!(mean_edge("switcher", 0..SWITCH_AT) > uniform + 2.0);
-    assert!(mean_edge("switcher", SWITCH_AT..SWITCH_AT + 20) < uniform - 2.0);
+    assert!(mean_edge("switcher", 0..SWITCH_AT) > border + 2.0);
+    assert!(mean_inner("switcher", SWITCH_AT..SWITCH_AT + 20) > inner + 2.5);
 }
 
 #[test]
@@ -99,6 +118,52 @@ fn a_scanner_searches_in_the_same_order_in_every_game() {
 }
 
 #[test]
+fn an_opponent_without_habits_has_no_favourite_cells() {
+    // Over many games every cell is about equally often among the first 10
+    // search shots, also across the two colours of the board.
+    let opponent = Opponent::new("none", 1).unwrap();
+    let mut early = [0u32; 100];
+    let games = 4000;
+    for seed in 0..games {
+        let mut shooter = opponent.shooter(seed);
+        let mut knowledge = Knowledge::new();
+        for _ in 0..10 {
+            let cell = shooter.next_shot(&knowledge);
+            knowledge.record(cell, battleship::engine::Outcome::Miss).unwrap();
+            early[cell.index()] += 1;
+        }
+    }
+    // Each cell expects 400 of the 40,000 early shots, with a deviation of about 20.
+    for cell in Cell::all() {
+        let n = early[cell.index()];
+        assert!((300..500).contains(&n), "{cell}: {n}");
+    }
+    let even: u32 = Cell::all().filter(|c| (c.row() + c.col()) % 2 == 0).map(|c| early[c.index()]).sum();
+    assert!((19_000..21_000).contains(&even), "{even}");
+}
+
+#[test]
+fn the_memory_recovers_the_order_of_a_scanner_from_real_games() {
+    use battleship::arena::play_solo_traced;
+    use battleship::memory::search_order;
+    // The search shots that the memory sees must follow the plan of the
+    // scanner, whatever fleet it shot at. In particular the shots around a
+    // ship that is already sunk must not show up as search shots.
+    let opponent = Opponent::new("scanner", 6).unwrap();
+    let place_in_plan = |cell: Cell| opponent.search_plan().iter().position(|c| *c == cell).unwrap();
+    let mut rng = StdRng::seed_from_u64(8);
+    for game in 0..200 {
+        let (_, shots) = play_solo_traced(opponent.shooter(game).as_mut(), Fleet::random(&mut rng));
+        let order = search_order(&shots);
+        let mut searched: Vec<(f64, Cell)> = shots.iter().filter_map(|(cell, _)| order[cell.index()].map(|r| (r, *cell))).collect();
+        searched.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let places: Vec<usize> = searched.iter().map(|(_, cell)| place_in_plan(*cell)).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "game {game}: the search shots leave the plan: {places:?}");
+        assert!(!places.is_empty());
+    }
+}
+
+#[test]
 fn a_game_is_decided_by_the_shot_counts() {
     // (bot needs, opponent needs, bot first) -> (bot wins, opponent shots seen)
     assert_eq!(decide(40, 50, true), (true, 39));
@@ -121,6 +186,12 @@ fn a_series_repeats_exactly_and_both_arms_meet_the_same_opponent() {
     // The first game is the same with and without the memory: it is empty.
     let on = play_series("edges", 7, 3, 12, LearnConfig::ON).unwrap();
     assert_eq!((on.bot_shots[0], on.opponent_shots[0]), (off.bot_shots[0], off.opponent_shots[0]));
+    // Both arms meet the same layouts of the opponent in every game.
+    assert_eq!(on.opponent_layouts, off.opponent_layouts);
+    assert_eq!(off.opponent_layouts.len(), 12);
+    // Two kinds of opponent do not share their seeds.
+    let other = play_series("corner", 7, 3, 12, LearnConfig::OFF).unwrap();
+    assert_ne!(other.opponent_layouts[0], off.opponent_layouts[0]);
     assert!(play_series("nobody", 7, 3, 12, LearnConfig::OFF).is_none());
 }
 

@@ -21,6 +21,9 @@ pub struct SeriesResult {
     pub opponent_shots: Vec<usize>,
     /// 1 for a win of the bot, 0 for a loss, by game.
     pub wins: Vec<f64>,
+    /// The ship cells of the opponent's layout, by game. Both arms of a
+    /// series must meet the same layouts.
+    pub opponent_layouts: Vec<u128>,
 }
 
 fn seed(base: u64, series: usize, game: usize, role: u64) -> u64 {
@@ -46,6 +49,9 @@ pub fn decide(bot_needs: usize, opponent_needs: usize, bot_first: bool) -> (bool
 
 /// Plays one series of `games` games against a new opponent of this kind.
 pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, config: LearnConfig) -> Option<SeriesResult> {
+    // Each kind of opponent gets seeds of its own, so that the rows of the
+    // benchmark are independent of each other.
+    let base_seed = kind.bytes().fold(base_seed, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     let opponent = Opponent::new(kind, seed(base_seed, series, 0, 1))?;
     let mut learner = Learner::new(Memory::new(), config);
     let mut result = SeriesResult::default();
@@ -63,6 +69,7 @@ pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, conf
         result.bot_shots.push(bot.shots);
         result.opponent_shots.push(opp.shots);
         result.wins.push(f64::from(bot_wins));
+        result.opponent_layouts.push(opponent_fleet.occupied());
     }
     Some(result)
 }
