@@ -8,6 +8,7 @@ mod density;
 mod hunt_target;
 mod knowledge;
 mod mixing;
+mod playout;
 mod posterior;
 mod random;
 
@@ -15,6 +16,7 @@ pub use density::Density;
 pub use hunt_target::HuntTarget;
 pub use knowledge::{Knowledge, KnowledgeError};
 pub use mixing::{Mixing, Rule};
+pub use playout::{shots_saved, Playout, PlayoutSettings};
 pub use posterior::{some_layout_fits, Posterior};
 pub use random::RandomShooter;
 
@@ -69,6 +71,11 @@ pub const STRATEGIES: &[Entry] = &[
         name: "posterior",
         about: "the cell that holds a ship in the most full layouts that fit",
         build: |_| Box::new(Posterior::new()),
+    },
+    Entry {
+        name: "playout",
+        about: "the cell with the fewest shots to the end when density plays on",
+        build: |_| Box::new(Playout::default()),
     },
 ];
 

@@ -115,7 +115,7 @@ impl Density {
     }
 
     /// The summed weight of the placements over each open cell.
-    fn scores(&self, knowledge: &Knowledge) -> [f64; CELLS] {
+    pub(super) fn scores(&self, knowledge: &Knowledge) -> [f64; CELLS] {
         let open_chance = self.open_chance(knowledge);
         let hits = knowledge.hit_mask();
         let mut scores = [0.0; CELLS];

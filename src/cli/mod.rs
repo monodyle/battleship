@@ -7,6 +7,7 @@ mod heatmap;
 mod learn;
 mod mixing;
 mod play;
+mod playout;
 
 pub use args::Args;
 
@@ -47,6 +48,11 @@ Commands:
             --rules RULE,RULE,... (default ties,default)  with RULE = default, or name:first:last:hunt|all:border:map
                     (names: fixed ties share colour wavecolour noise wave, see src/strategy/mixing.rs)
             --games N (default 40000)  --series N (default 60)  --set A|B  --threads N
+  playout   Compare settings of the strategy `playout` with `density`
+            --settings S,S,... with S = default, or changes to it like top=4:margin=2:when=hunt
+                    (names: top hit exact layouts first drop margin from work when=all|hunt|finish|exact,
+                     see src/strategy/playout.rs)
+            --games N (default 1000)  --skip N (start at game N)  --set A|B  --threads N
   opponents   List the simulated opponents
   strategies  List the strategies
   heatmap   How often each cell holds a ship in a random layout
@@ -68,6 +74,7 @@ pub fn run(raw: &[String]) -> i32 {
         "play" => play::run(args),
         "learn" => learn::run_command(args),
         "mixing" => mixing::run_command(args),
+        "playout" => playout::run(args),
         "opponents" => {
             for k in crate::opponent::KINDS {
                 println!("{:<11} {}", k.name, k.about);

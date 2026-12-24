@@ -408,6 +408,107 @@ impl Cover {
     }
 }
 
+/// A full layout: one mask per ship, in `FLEET` order.
+pub(super) type Layout = [u128; 5];
+
+/// Up to this many combinations are gone through one by one.
+const LIST_STEPS: f64 = 50_000.0;
+
+/// Layouts that agree with every answer: all of them, and true, when there
+/// are at most `most`. Otherwise `most` random ones, each with the same
+/// chance, seeded from the position, and false. The list is empty when no
+/// layout fits, or when random tries found almost none. Another `salt` draws
+/// other layouts.
+pub(super) fn fitting_layouts(knowledge: &Knowledge, most: usize, salt: u64) -> (Vec<Layout>, bool) {
+    fn covers(position: &Position, open_hits: u128, left: Ships, options: &Options, at: [u8; 5], out: &mut Vec<Cover>) {
+        match next_step(position, open_hits, left, options) {
+            Step::Dead => {}
+            Step::Covered => out.push(Cover { at, left, ..Cover::default() }),
+            Step::Cover(cell) => {
+                for ship in left.iter() {
+                    options[ship].and(&position.tables.through[ship][cell]).for_each(|p| {
+                        let (open_hits, options) = put(position.tables, open_hits, options, ship, p);
+                        let mut at = at;
+                        at[ship] = p as u8;
+                        covers(position, open_hits, left.without(ship), &options, at, out);
+                    });
+                }
+            }
+        }
+    }
+    fn list(tables: &Tables, left: Ships, options: &Options, at: [u8; 5], out: &mut Vec<[u8; 5]>) {
+        let Some(ship) = left.iter().next() else {
+            out.push(at);
+            return;
+        };
+        options[ship].for_each(|p| {
+            let mut at = at;
+            at[ship] = p as u8;
+            list(tables, left.without(ship), &put(tables, 0, options, ship, p).1, at, out);
+        });
+    }
+    let position = Position::new(knowledge);
+    let tables = position.tables;
+    let mut found = Vec::new();
+    covers(&position, position.hits, Ships::ALL, &position.options, [0; 5], &mut found);
+    // The ships that a cover leaves over touch no hit.
+    let places: [Vec<u8>; 5] = std::array::from_fn(|ship| {
+        let clear = |&p: &usize| tables.masks[ship][p] & position.hits == 0;
+        position.options[ship].iter().filter(clear).map(|p| p as u8).collect()
+    });
+    let mut mass = 0.0;
+    let sums: Vec<f64> = found
+        .iter()
+        .map(|c| {
+            mass += c.left.iter().map(|s| places[s].len() as f64).product::<f64>();
+            mass
+        })
+        .collect();
+    let mut draws = Draws(Draws(position.seed ^ salt).next());
+    let mut layouts: Vec<[u8; 5]> = Vec::new();
+    let mut all = false;
+    if mass <= LIST_STEPS {
+        for cover in &found {
+            list(tables, cover.left, &cover.options(&position), cover.at, &mut layouts);
+        }
+        all = layouts.len() <= most;
+        // Random ones to the front.
+        for i in 0..if all { 0 } else { most } {
+            let j = i + (draws.unit() * (layouts.len() - i) as f64) as usize;
+            layouts.swap(i, j);
+        }
+        layouts.truncate(most);
+    } else {
+        // As in `Count::draw`: a cover by its size, a place for each ship
+        // that is left, and kept if no two ships overlap.
+        'draw: for _ in 0..most * 50 {
+            if layouts.len() == most {
+                break;
+            }
+            let u = draws.unit() * mass;
+            let cover = &found[sums.partition_point(|&s| s <= u).min(found.len() - 1)];
+            let mut at = cover.at;
+            let mut used = 0u128;
+            for ship in 0..5 {
+                if cover.left.contains(ship) {
+                    at[ship] = places[ship][(draws.unit() * places[ship].len() as f64) as usize];
+                }
+                let mask = tables.masks[ship][at[ship] as usize];
+                if used & mask != 0 {
+                    continue 'draw;
+                }
+                used |= mask;
+            }
+            layouts.push(at);
+        }
+        if layouts.len() < most / 10 {
+            layouts.clear();
+        }
+    }
+    let masks = |at: [u8; 5]| std::array::from_fn(|ship| tables.masks[ship][at[ship] as usize]);
+    (layouts.into_iter().map(masks).collect(), all)
+}
+
 /// Sums up layouts.
 struct Count<'a> {
     tables: &'static Tables,

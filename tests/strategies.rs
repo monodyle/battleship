@@ -6,7 +6,8 @@ use battleship::bench::{self, paired_difference, strength, win_rate, SeedSet};
 use battleship::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard, FLEET};
 use battleship::engine::layout::placements;
 use battleship::strategy::{
-    by_name, some_layout_fits, Knowledge, KnowledgeError, Posterior, Shooter, STRATEGIES,
+    by_name, shots_saved, some_layout_fits, Knowledge, KnowledgeError, Playout, PlayoutSettings, Posterior, Shooter,
+    STRATEGIES,
 };
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -506,6 +507,32 @@ fn knowledge_accepts_every_real_game_and_refuses_too_many_hits() {
     k.record(c("A1"), Outcome::Hit).unwrap();
     k.record(c("B1"), Outcome::Sunk(ShipKind::Destroyer)).unwrap();
     assert_eq!(k.record(c("C1"), Outcome::Sunk(ShipKind::Cruiser)), Err(KnowledgeError::Impossible));
+}
+
+#[test]
+fn playout_never_loses_to_density_when_it_knows_every_layout() {
+    // Late in a game all fitting layouts are played, so the choice cannot be
+    // worse than the one of `density` when `density` plays on. The same
+    // position gives the same shot.
+    let settings = PlayoutSettings::parse("when=exact:from=0").unwrap();
+    let (mut other, mut saved) = (0, 0.0);
+    for seed in 0..40 {
+        let (_, history) = play_solo_traced(&mut Playout::new(settings), fleet(seed));
+        for n in 0..history.len() {
+            let k = Knowledge::from_history(&history[..n]).unwrap();
+            assert_eq!(Playout::new(settings).next_shot(&k), history[n].0, "seed {seed}, shot {n}");
+            let plain = by_name("density", 0).unwrap().next_shot(&k);
+            if plain != history[n].0 {
+                let (mean, se) = shots_saved(&k, plain, history[n].0, 60_000, seed);
+                assert_eq!(se, 0.0, "not every layout was played");
+                assert!(mean > 0.0, "seed {seed}, shot {n}: {mean}");
+                other += 1;
+                saved += mean;
+            }
+        }
+    }
+    println!("{other} other cells, {saved:.2} shots saved in 40 games");
+    assert!(other > 5);
 }
 
 #[test]
