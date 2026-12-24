@@ -358,7 +358,7 @@ fn knowledge_accepts_every_real_game_and_refuses_too_many_hits() {
     assert_eq!(k.record(cells[16], Outcome::Hit), Err(KnowledgeError::Impossible));
     assert_eq!(k.record(cells[16], board.fire(cells[16]).unwrap()), Ok(()));
     // After the last ship sank there is no 18th hit.
-    assert_eq!(k.record(c("J10"), Outcome::Hit), Err(KnowledgeError::Impossible));
+    assert_eq!(k.record(c("J10"), Outcome::Hit), Err(KnowledgeError::GameOver));
 
     // Two sunk ships need five hits. Three are not enough.
     let mut k = Knowledge::new();

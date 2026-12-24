@@ -1,4 +1,4 @@
-use crate::engine::{Cell, Outcome, ShipKind, FLEET};
+use crate::engine::{Cell, Outcome, ShipKind, CELLS, FLEET};
 use std::fmt;
 
 /// What a player knows about the board they shoot at: each shot and its answer.
@@ -15,6 +15,8 @@ pub struct Knowledge {
 pub enum KnowledgeError {
     AlreadyShot(Cell),
     AlreadySunk(ShipKind),
+    /// Every ship is sunk already.
+    GameOver,
     /// More hits than the ships can take, or a sunk ship that does not fit
     /// in the hits around the shot.
     Impossible,
@@ -25,6 +27,7 @@ impl fmt::Display for KnowledgeError {
         match self {
             KnowledgeError::AlreadyShot(c) => write!(f, "{c} was shot before"),
             KnowledgeError::AlreadySunk(k) => write!(f, "the {k} was sunk before"),
+            KnowledgeError::GameOver => write!(f, "every ship is sunk already"),
             KnowledgeError::Impossible => write!(f, "that answer does not fit the earlier answers"),
         }
     }
@@ -42,8 +45,18 @@ impl Knowledge {
     /// It does not prove that some layout fits all answers. That needs a
     /// search over layouts.
     pub fn record(&mut self, cell: Cell, outcome: Outcome) -> Result<(), KnowledgeError> {
+        if self.all_sunk() {
+            return Err(KnowledgeError::GameOver);
+        }
         if self.is_shot(cell) {
             return Err(KnowledgeError::AlreadyShot(cell));
+        }
+        if outcome == Outcome::Miss {
+            // The ship cells not hit yet must still fit in the open cells.
+            let open_after = CELLS - self.shots_fired() - 1;
+            if open_after < 17 - self.hit_count() {
+                return Err(KnowledgeError::Impossible);
+            }
         }
         if let Outcome::Sunk(kind) = outcome {
             if self.sunk[kind.index()].is_some() {

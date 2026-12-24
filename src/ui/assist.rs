@@ -109,8 +109,10 @@ impl Session {
             "u" | "undo" => {
                 return match self.knowledge.undo() {
                     Some((cell, outcome)) => {
-                        self.think();
-                        Reply::Info(format!("Took back {cell}: {outcome}."))
+                        // The cell taken back is the open shot again, so
+                        // that a bare answer corrects that shot.
+                        self.suggestion = Some(cell);
+                        Reply::Info(format!("Took back {cell}: {outcome}. What was the answer at {cell}?"))
                     }
                     None => Reply::Problem("There is nothing to undo.".to_string()),
                 };
@@ -122,12 +124,15 @@ impl Session {
             Some((first, rest)) => (first, rest.trim()),
             None => (lower.as_str(), ""),
         };
+        if self.knowledge.all_sunk() {
+            return Reply::Problem("The game is over. n starts a new game.".to_string());
+        }
         let (cell, answer) = match Cell::parse(first) {
             // `h` alone is the answer "hit", not a cell: a cell needs a number.
             Some(cell) => (cell, rest.to_string()),
             None => match self.suggestion {
                 Some(cell) => (cell, lower.clone()),
-                None => return Reply::Problem("The game is over. n starts a new game.".to_string()),
+                None => return Reply::Problem("No cell is open.".to_string()),
             },
         };
         if answer.is_empty() {
@@ -155,6 +160,7 @@ impl Session {
 
 /// Reads an answer: `m`, `h`, or `s <ship>`.
 pub fn parse_outcome(text: &str) -> Result<Outcome, String> {
+    let text = text.to_ascii_lowercase();
     let mut words = text.split_whitespace();
     let kind = words.next().unwrap_or("");
     let ship = words.next();
@@ -177,14 +183,20 @@ pub fn parse_outcome(text: &str) -> Result<Outcome, String> {
 /// Runs the helper on a stream of lines until `q` or the end of the input.
 pub fn run_loop(
     session: &mut Session,
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut output: impl Write,
 ) -> std::io::Result<()> {
     writeln!(output, "Battle helper. Enter the answer to each shot. ? shows the commands.\n")?;
     write!(output, "{}", session.board())?;
     prompt(session, &mut output)?;
-    for line in input.lines() {
-        match session.handle(&line?) {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if input.read_until(b'\n', &mut bytes)? == 0 {
+            return Ok(());
+        }
+        // Bytes that are not text become a line the helper does not understand.
+        match session.handle(&String::from_utf8_lossy(&bytes)) {
             Reply::Next(_) => {
                 write!(output, "\n{}", session.board())?;
             }
@@ -198,7 +210,6 @@ pub fn run_loop(
         }
         prompt(session, &mut output)?;
     }
-    Ok(())
 }
 
 fn prompt(session: &Session, output: &mut impl Write) -> std::io::Result<()> {

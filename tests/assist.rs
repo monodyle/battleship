@@ -82,16 +82,74 @@ fn wrong_input_changes_nothing_and_says_why() {
 }
 
 #[test]
-fn undo_takes_back_the_last_answer() {
+fn undo_takes_back_the_last_answer_and_asks_for_that_cell_again() {
+    // Also with a strategy that chooses at random: the corrected answer must
+    // land on the cell that was shot, not on a new suggestion.
+    for name in [DEFAULT, "hunt", "random"] {
+        let mut s = Session::new(by_name(name, 3).unwrap());
+        let first = s.suggestion().unwrap();
+        s.handle("m");
+        assert!(matches!(s.handle("u"), Reply::Info(_)));
+        assert_eq!(s.knowledge().shots_fired(), 0);
+        assert_eq!(s.suggestion(), Some(first), "{name}");
+        s.handle("h");
+        assert_eq!(s.knowledge().history(), [(first, Outcome::Hit)], "{name}");
+        // The same for a shot the person chose.
+        s.handle("C7 m");
+        s.handle("u");
+        assert_eq!(s.suggestion(), Some(c("C7")));
+        s.handle("h");
+        assert_eq!(s.knowledge().history()[1], (c("C7"), Outcome::Hit), "{name}");
+    }
     let mut s = session();
-    s.handle("h");
-    s.handle("m");
-    assert!(matches!(s.handle("u"), Reply::Info(_)));
-    assert_eq!(s.knowledge().shots_fired(), 1);
-    // The helper suggests again for the position before the answer.
-    assert!(!s.knowledge().is_shot(s.suggestion().unwrap()));
-    assert!(matches!(s.handle("u"), Reply::Info(_)));
     assert!(matches!(s.handle("undo"), Reply::Problem(_)));
+}
+
+#[test]
+fn a_board_of_misses_is_refused_before_it_is_full() {
+    // 83 misses leave exactly the 17 cells of the fleet. One more cannot be.
+    let mut s = session();
+    let mut misses = 0;
+    for cell in Cell::all() {
+        match s.handle(&format!("{cell} m")) {
+            Reply::Next(_) => misses += 1,
+            Reply::Problem(text) => {
+                assert!(text.contains("does not fit"), "{text}");
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(misses, 83);
+    assert!(s.suggestion().is_some());
+}
+
+#[test]
+fn a_finished_game_takes_no_more_answers() {
+    let mut board = TargetBoard::new(Fleet::random(&mut StdRng::seed_from_u64(5)));
+    let mut s = session();
+    let mut log = Vec::new();
+    while let Some(cell) = s.suggestion() {
+        let outcome = board.fire(cell).unwrap();
+        let text = match outcome {
+            Outcome::Sunk(kind) => format!("s:{kind}"),
+            Outcome::Hit => "h".to_string(),
+            Outcome::Miss => "m".to_string(),
+        };
+        log.push(format!("{cell}:{text}"));
+        s.handle(&text.replace(':', " "));
+    }
+    let shots = s.knowledge().shots_fired();
+    let open = Cell::all().find(|c| !s.knowledge().is_shot(*c)).unwrap();
+    for line in ["m".to_string(), format!("{open} m"), format!("{open} h")] {
+        let Reply::Problem(text) = s.handle(&line) else { panic!("{line:?} was accepted") };
+        assert!(text.contains("over"), "{text}");
+    }
+    assert_eq!(s.knowledge().shots_fired(), shots);
+    // The same through a list of shots.
+    let list = log.join(",");
+    assert!(Session::with_shots(by_name(DEFAULT, 1).unwrap(), &list).is_ok());
+    assert!(Session::with_shots(by_name(DEFAULT, 1).unwrap(), &format!("{list},{open}:m")).is_err());
 }
 
 #[test]
@@ -140,6 +198,9 @@ fn a_game_can_start_from_a_list_of_shots() {
     assert_eq!(s.knowledge().shots_fired(), 3);
     assert!(s.knowledge().is_sunk(ShipKind::Destroyer));
     assert!(s.suggestion().is_some());
+    // Capital letters are fine, as in the prompt.
+    let s = Session::with_shots(by_name(DEFAULT, 1).unwrap(), "e5:M,D4:H,D5:S:Destroyer").unwrap();
+    assert!(s.knowledge().is_sunk(ShipKind::Destroyer));
     assert!(Session::with_shots(by_name(DEFAULT, 1).unwrap(), "E5").is_err());
     assert!(Session::with_shots(by_name(DEFAULT, 1).unwrap(), "E5:m,E5:h").is_err());
 }
@@ -156,4 +217,10 @@ fn the_loop_reads_lines_and_prints_the_next_shot() {
     assert_eq!(text.matches("Next shot:").count(), 3);
     // `q` stops the loop: the `h` after it is not read.
     assert_eq!(s.knowledge().shots_fired(), 1);
+
+    // Bytes that are not text do not end the session.
+    let mut s = session();
+    let mut out = Vec::new();
+    run_loop(&mut s, &b"\xff\xfe\nm\r\nh\n"[..], &mut out).unwrap();
+    assert_eq!(s.knowledge().shots_fired(), 2);
 }
