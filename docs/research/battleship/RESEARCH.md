@@ -45,7 +45,7 @@ The user asked for a run without questions, so the orchestrator filled every fie
 - Guards: against opponents without the habit (`none` first of all) the gain is not below -0.10 shots (or -0.5 points of win rate for placement); against `switcher` the gain over the whole series is not below -0.10 shots; tests pass; no illegal shots; p95 per move under 100 ms; the plain `bench` numbers do not move.
 - Baseline (turn 8 of the project, 400 series, set A), shots of the bot without memory: `none` 44.37, `edges` 46.14, `centre` 42.50, `corner` 44.65, `favourites` 44.39, `scanner` 44.34, `density` 44.26, `switcher` 44.27. The searchers need about 55 shots against the bot; the bot wins about 81% of the games against them and 50% against `density`.
 - The benchmark is deterministic. The standard error is taken over series.
-- Current kept state (turn 003): the bot weighs the places of each ship by a map fitted to the remembered layouts (`src/habits.rs`, weighted `density`), and old games fade (`keep` 0.98).
+- Current kept state (turn 003): the bot weighs the places of each ship by a map fitted to the remembered layouts (`src/habits.rs`, weighted `density`), and old games fade (`keep` 0.98). Turn 004: when the remembered search of the opponent has a pattern beyond chance, the bot keeps the one of 20 random layouts that this search finds last (`src/hiding.rs`).
 
 ## Roles
 
@@ -114,6 +114,9 @@ Turn 000 is the baseline of the untouched project.
 - Turn 003: weights from remembered layouts save shots against placing habits, 400 series of 50 games: `edges` +0.68 / +0.64 (set A / set B), `centre` +1.31 / +1.35, `corner` +1.39 / +1.22, `favourites` (three exact layouts) +22.68 / +23.09. Against `none` the cost is -0.02 / 0.00. The weights must be gated by evidence: weights that are always trusted cost 0.3 to 0.6 shots against `none` (trial program outside the repo, 100 series; cannot be re-run).
 - Turn 003: after a change of habit the bot is about 0.9 shots worse than without memory for the first 5 games, then level to game 50 (average -0.19 / -0.18 over the 25 games after the switch). It learns the new habit later: in series of 100 games the gain in games 51 to 100 is +1.26 +-0.09 (sub-agent, 200 series, set A; the reviewer measured +1.16 / +1.21 with 400 series). Fading (`keep` 0.98) trades the loss against the gain on steady habits.
 - Turn 003: `posterior` with the same weights showed no gain over weighted `density` (60 trial series, all four differences within about one standard error) and took about 17 times as long. Trial program outside the repo; cannot be re-run.
+- Turn 004: placing the fleet where the opponent searches late costs an opponent with a fixed search order (`scanner`) +6.14 / +6.19 shots (set A / set B, 400 series of 50 games), win rate 81% -> 93%. Against `density` as the opponent: +5.56 / +5.62 shots, win rate 50% -> 68%. Against the six opponents with a random search the bot places exactly as before (gain 0.00), because a test for a pattern gates the use.
+- Turn 004: `density` loses those shots at the end of a game, not in its opening: it always leaves the same kind of cells for last. That is a weakness of the default shooter against any player who learns it.
+- Turn 004: the price is a more predictable bot. Its most used cell holds a ship in up to 41% of its layouts against these opponents, against 21% for uniform layouts. In a side measurement, a shooter that has learned 50 of these layouts removes the whole gain and leaves the bot 0.3 to 0.9 shots worse than with uniform layouts. The benchmark has no opponent that learns layouts, so this guard is not covered yet.
 
 ## Final report (required deliverable)
 
@@ -127,3 +130,4 @@ On completion: self-contained HTML at `docs/research/battleship/report/index.htm
 | 001 | strength | `density`: count the placements of each ship afloat, weight 6 per crossed open hit | 61.06 (A) / 61.16 (B) | 44.06 (A) / 44.27 (B) | KEEP |
 | 002 | strength | `posterior`: shoot the highest share of the full layouts that fit the answers | 44.06 (A) / 44.27 (B) | 44.36 (A) / 44.48 (B) | DISCARD (code kept for the helper and the learning, not as default) |
 | 003 | learning | weights per placement from the remembered layouts, in `density`; old games fade | gain 0 | soft habits +0.6 to +1.4 shots, exact repeats +23, no habit -0.02 / 0.00 (A / B) | KEEP |
+| 004 | learning | place the fleet where the remembered search of the opponent comes last (best of 20 layouts, gated by a test for a pattern) | gain 0 | `scanner` +6.14 / +6.19 shots for the opponent (A / B), `density` +5.56 / +5.62, random searchers 0.00 | KEEP |

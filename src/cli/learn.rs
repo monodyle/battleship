@@ -1,4 +1,5 @@
 use super::Args;
+use crate::hiding::Score;
 use crate::learnbench::{mean_se, run, SeriesResult};
 use crate::learner::LearnConfig;
 use crate::opponent::{KINDS, SWITCH_AT};
@@ -26,7 +27,16 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
     if args.take_flag("no-shots")? {
         with.use_shots = false;
     }
+    with.hiding.draws = args.take("draws", with.hiding.draws)?;
+    with.hiding.gate = args.take("gate", with.hiding.gate)?;
+    with.hiding.jitter = args.take("jitter", with.hiding.jitter)?;
+    if let Some(name) = args.take_text("score")? {
+        with.hiding.score = Score::by_name(&name).ok_or("--score must be cells, ships, last, replay or replay-any")?;
+    }
     args.finish()?;
+    if with.hiding.draws == 0 || !with.hiding.gate.is_finite() || !(0.0..=100.0).contains(&with.hiding.jitter) {
+        return Err("--draws must be at least 1, --gate a finite number, and --jitter from 0 to 100".to_string());
+    }
     if !(0.0..=1.0).contains(&with.keep) {
         return Err("--keep must be a number from 0 to 1".to_string());
     }

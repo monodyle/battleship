@@ -20,11 +20,14 @@ Other commands:  b  show the boards    ?  this help    q  quit
                  u  take back your last answer to a shot of the bot (fleet on paper)
 ";
 
-/// The bot for a game against an opponent it remembers. It shoots first
-/// where this opponent put ships before. Its own fleet comes from the
-/// learner too. With an empty memory it plays as the default bot.
-pub fn learning_bot(memory: &Memory, rng: &mut dyn RngCore) -> Bot {
-    let learner = Learner::new(memory.clone(), LearnConfig::ON);
+/// The bot for a game against an opponent it remembers. It places its
+/// fleet where this opponent searched late in earlier games. If
+/// `persons_fleet` is true, it also shoots first where this opponent put
+/// ships before; a fleet that the program draws has nothing to do with
+/// those. With an empty memory it plays as the default bot.
+pub fn learning_bot(memory: &Memory, persons_fleet: bool, rng: &mut dyn RngCore) -> Bot {
+    let config = LearnConfig { use_layouts: persons_fleet, ..LearnConfig::ON };
+    let learner = Learner::new(memory.clone(), config);
     let shooter = learner.shooter(rng.next_u64());
     let fleet = learner.place(rng);
     Bot::new(shooter, fleet)

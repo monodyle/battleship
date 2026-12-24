@@ -103,3 +103,22 @@ Worked well:
 - "Measure, do not assume" for the choice between two shooters. The sub-agent tested `posterior` with weights against weighted `density` and found no gain at 17 times the cost, so the simpler one stayed.
 - The brief asked for the gain "for games 26 to 50" next to the guard. Without that line the loss after a switch would not be known.
 - Sub-agent wall time: about 80 of the 90 minutes.
+
+## Project turn 13 / research turn 004: placement from the opponent's search (KEEP)
+
+Part used: "Turn process", the brief template, "Scoring rules", "Verdict rules", trap 4.
+
+In the way:
+
+1. **"Choose on set A, confirm on set B once" has no rule for a bug found after the confirm run.** The sub-agent ran set B, then found in a check of its own code that it used knowledge a player cannot have, removed it, and ran set B again. It reported this plainly. My charter says "runs set B once, at the end"; the skill has the same idea in its seed protocol and no word on what to do here. I accepted the second run, because the change was made for a rule and lowered the score. Cost: a paragraph in the review. Wanted: "a second confirm run is allowed after a fix that is not chosen by the confirm number; both runs are reported".
+2. **The guard list cannot catch a gain that comes from a flaw of the benchmark.** The largest surprise of the turn is +5.6 shots against `density` as the opponent. The cause is that our own shooter has no random choice. The skill's trap 4 ("Review verdicts for artifacts") made me ask where the gain comes from, and the sub-agent had already split it. So this worked, but only because the brief asked "find out whether anything can be gained there, and say so with numbers either way". The skill itself gives no prompt to ask for the mechanism of a gain.
+3. **The primary metric of the topic changed again inside one topic** (bot shots in turn 003, opponent shots in turn 004). The charter's single "Primary metric" line does not fit a goal with two sides. I wrote the metric into each brief.
+
+Wrong verdict by the skill: none.
+
+Worked well:
+
+- The line in the brief "the bot may know only what a player would". The sub-agent used it to throw out its own best-scoring version (+7.27) for the honest one (+6.19). Without that line the kept number would be too high by 1.1 shots.
+- Asking for the trial programs to live in the repo (`tests/` or a flag). The table of variants can now be re-run.
+- Asking for "how concentrated the bot's layouts become". The answer (41% against 21%) is the main limit of this change, and no guard would have shown it.
+- A second build turn on the main branch during the sub-agent's run, again with the touched files named. One file overlapped (`src/cli/mod.rs`); `git apply --3way` merged it.

@@ -36,6 +36,8 @@ Commands:
             --opponents a,b,c (default all)  --threads N
             --keep X (share of old counts kept per game, default 0.98)
             --no-layouts / --no-shots (switch one use of the memory off)
+            --draws N  --score cells|ships|last|replay|replay-any  --jitter X  --gate X
+                    (how the bot places its ships, see src/hiding.rs)
   opponents   List the simulated opponents
   strategies  List the strategies
   heatmap   How often each cell holds a ship in a random layout

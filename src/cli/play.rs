@@ -32,33 +32,35 @@ pub fn run(mut args: Args) -> Result<(), String> {
         None => None,
     };
     let mut rng = StdRng::seed_from_u64(seed);
-    // What the bot remembers is about fleets the person laid out. A fleet
-    // that the program draws now has nothing to do with it.
+    // The remembered layouts are about fleets the person laid out. A fleet
+    // that the program draws now has nothing to do with them. The
+    // remembered search of the person counts in every game.
     let persons_fleet = paper || fleet_text.is_some();
     let bot = match (&opponent, &memory_file, &strategy) {
         // The bot learns only when it plays its own strategy.
-        (Some(name), Some(path), None) if persons_fleet => {
+        (Some(name), Some(path), None) => {
             // Find out now, not after the game, if the memory cannot be saved.
             Memory::check_writable(path)?;
             let memory = Memory::load(path)?;
             println!("Opponent {name}: I remember {}.", memory.summary());
-            if placement_weights(&memory).is_some() {
+            if !persons_fleet {
+                println!("The program draws your fleet at random this time, so I shoot as against a stranger.");
+                println!("Give your own fleet with --fleet or --paper, and I will use what I remember of your ships.");
+            } else if placement_weights(&memory).is_some() {
                 println!("I see a habit in where you put your ships, and I will shoot there first.");
             } else if memory.layouts() > 0.0 {
                 println!("I see no clear habit in your ships yet, so I shoot as against a stranger.");
             }
-            learning_bot(&memory, &mut rng)
+            if crate::hiding::has_pattern(&memory) {
+                println!("I see a habit in where you shoot first, and I placed my ships with that in mind.");
+            }
+            learning_bot(&memory, persons_fleet, &mut rng)
         }
         _ => {
             if let (Some(name), Some(path)) = (&opponent, &memory_file) {
                 Memory::check_writable(path)?;
                 println!("Opponent {name}: I remember {}.", Memory::load(path)?.summary());
-                if strategy.is_some() {
-                    println!("With --strategy the bot records the game and does not use what it remembers.");
-                } else {
-                    println!("The program draws your fleet at random this time, so I shoot as against a stranger.");
-                    println!("Give your own fleet with --fleet or --paper, and I will use what I remember.");
-                }
+                println!("With --strategy the bot records the game and does not use what it remembers.");
             }
             let name = strategy.clone().unwrap_or_else(|| DEFAULT.to_string());
             let shooter = by_name(&name, rng.next_u64()).ok_or(format!("unknown strategy {name:?}"))?;

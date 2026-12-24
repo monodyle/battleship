@@ -3,6 +3,7 @@
 
 use crate::engine::{Cell, Fleet, Outcome};
 use crate::habits::placement_weights;
+use crate::hiding::{self, Hiding};
 use crate::memory::Memory;
 use crate::strategy::{by_name, Density, Shooter, DEFAULT};
 use rand::RngCore;
@@ -14,6 +15,8 @@ pub struct LearnConfig {
     pub use_layouts: bool,
     /// Use the remembered search of the opponent when placing ships.
     pub use_shots: bool,
+    /// How a layout is chosen from the remembered search.
+    pub hiding: Hiding,
     /// How much of the old counts is kept when a new game is recorded
     /// (1 = never forget).
     pub keep: f64,
@@ -21,10 +24,10 @@ pub struct LearnConfig {
 
 impl LearnConfig {
     /// A bot that records but does not use what it recorded.
-    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, keep: 1.0 };
+    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0 };
     /// The settings the bot plays with. It forgets 2% per game: after a change
     /// of habits the old layouts then lose their say sooner.
-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, keep: 0.98 };
+    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98 };
 }
 
 pub struct Learner {
@@ -49,7 +52,11 @@ impl Learner {
 
     /// The bot's layout for the next game against this opponent.
     pub fn place(&self, rng: &mut dyn RngCore) -> Fleet {
-        Fleet::random(rng)
+        if self.config.use_shots {
+            hiding::place(&self.memory, self.config.hiding, rng)
+        } else {
+            Fleet::random(rng)
+        }
     }
 
     /// Records a finished game: the layout of the opponent, shown at the

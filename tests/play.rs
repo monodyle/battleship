@@ -394,7 +394,7 @@ fn the_bot_of_a_game_uses_what_it_remembers_of_the_opponent() {
     use battleship::ui::play::learning_bot;
     // With nothing remembered it plays as the default bot.
     let mut plain = bot(1);
-    let mut fresh = learning_bot(&Memory::new(), &mut StdRng::seed_from_u64(1));
+    let mut fresh = learning_bot(&Memory::new(), true, &mut StdRng::seed_from_u64(1));
     assert_eq!(fresh.next_shot(), plain.next_shot());
     // A person who laid the same fleet in 20 games is found much sooner.
     let favourite = fleet(42);
@@ -403,14 +403,14 @@ fn the_bot_of_a_game_uses_what_it_remembers_of_the_opponent() {
         memory.record_layout(&favourite);
     }
     let needs_plain = shots_to_sink(&mut bot(1), &favourite);
-    let needs_learned = shots_to_sink(&mut learning_bot(&memory, &mut StdRng::seed_from_u64(1)), &favourite);
+    let needs_learned = shots_to_sink(&mut learning_bot(&memory, true, &mut StdRng::seed_from_u64(1)), &favourite);
     assert!(needs_learned <= 25 && needs_learned + 10 <= needs_plain, "{needs_learned} against {needs_plain}");
     // When the person plays other fleets this time, the bot still plays
     // legal games, and the false lead costs it a bounded number of shots.
     let (mut with_memory, mut without) = (0, 0);
     for seed in 43..63 {
         let other = fleet(seed);
-        let mut learned = learning_bot(&memory, &mut StdRng::seed_from_u64(1));
+        let mut learned = learning_bot(&memory, true, &mut StdRng::seed_from_u64(1));
         with_memory += shots_to_sink(&mut learned, &other);
         assert_eq!(learned.illegal_shots(), 0);
         without += shots_to_sink(&mut bot(1), &other);
@@ -576,4 +576,49 @@ fn each_part_of_the_memory_fades_only_when_a_game_adds_to_it() {
     let (done, memory) = play(true, false);
     assert!(!done);
     assert_eq!(memory, start);
+}
+
+#[test]
+fn the_bot_of_a_game_places_by_the_remembered_search() {
+    use battleship::memory::Memory;
+    use battleship::ui::play::learning_bot;
+    // A person who always searches row by row from the top left. The games
+    // are recorded as pure search: all misses.
+    let order: Vec<(Cell, Outcome)> = Cell::all().map(|c| (c, Outcome::Miss)).take(60).collect();
+    let mut memory = Memory::new();
+    for _ in 0..20 {
+        memory.record_shots(&order);
+    }
+    // How many ship cells of the bot lie in the first five rows, which this
+    // person searches first. The fleet is read through the bot's answers.
+    let early_cells = |memory: &Memory, persons_fleet: bool| -> usize {
+        (0..40u64)
+            .map(|seed| {
+                let mut bot = learning_bot(memory, persons_fleet, &mut StdRng::seed_from_u64(seed));
+                // Sink the bot's fleet; then it shows it.
+                for cell in Cell::all() {
+                    let _ = bot.answer(cell);
+                }
+                let fleet = bot.fleet().expect("the fleet is sunk").clone();
+                Cell::all().filter(|c| c.row() < 5 && fleet.occupied() & c.bit() != 0).count()
+            })
+            .sum()
+    };
+    let uniform = early_cells(&Memory::new(), true);
+    let hidden = early_cells(&memory, true);
+    // Uniform fleets have half of their 17 cells there: about 340 of 680.
+    assert!((280..400).contains(&uniform), "{uniform}");
+    assert!(hidden + 40 < uniform, "{hidden} against {uniform}");
+    // The search habit counts also when the program draws the person's fleet.
+    assert_eq!(early_cells(&memory, false), hidden);
+    // With an empty memory the fleet is the one the default placer draws.
+    let mut fresh = learning_bot(&Memory::new(), true, &mut StdRng::seed_from_u64(7));
+    let mut rng = StdRng::seed_from_u64(7);
+    let _shooter_seed = rand::RngCore::next_u64(&mut rng);
+    let expected = UniformPlacer.place(&mut rng);
+    // Sink the bot's fleet; then it shows it.
+    for cell in Cell::all() {
+        let _ = fresh.answer(cell);
+    }
+    assert_eq!(fresh.fleet(), Some(&expected));
 }
