@@ -12,7 +12,12 @@ pub fn run(mut args: Args) -> Result<(), String> {
     let mut session = Session::with_shots(shooter, &shots)?;
     if once {
         match session.suggestion() {
-            Some(cell) => println!("{cell}"),
+            Some(cell) => {
+                if !session.answers_fit() {
+                    eprintln!("No fleet fits these answers, so one of them must be wrong. The shot is a guess.");
+                }
+                println!("{cell}")
+            }
             None => println!("All five ships are sunk."),
         }
         return Ok(());

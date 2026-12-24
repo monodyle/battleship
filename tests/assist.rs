@@ -162,7 +162,8 @@ fn the_board_shows_every_answer_and_the_suggestion() {
     let rows: Vec<&str> = board.lines().collect();
     assert_eq!(rows[0].trim(), "A B C D E F G H I J");
     assert!(rows[1].starts_with("  1 o"), "{}", rows[1]);
-    assert!(rows[2].starts_with("  2 . X #"), "{}", rows[2]);
+    // Both cells of the sunk destroyer are marked, not only the sinking shot.
+    assert!(rows[2].starts_with("  2 . # #"), "{}", rows[2]);
     assert_eq!(board.matches('*').count(), 2); // the suggested cell and the legend
     assert!(board.contains("Sunk: destroyer (2)."));
     assert!(board.contains("Afloat: carrier (5), battleship (4), cruiser (3), submarine (3)."));
@@ -223,4 +224,84 @@ fn the_loop_reads_lines_and_prints_the_next_shot() {
     let mut out = Vec::new();
     run_loop(&mut s, &b"\xff\xfe\nm\r\nh\n"[..], &mut out).unwrap();
     assert_eq!(s.knowledge().shots_fired(), 2);
+}
+
+#[test]
+fn a_hit_of_an_unclear_ship_stays_a_plain_hit() {
+    use battleship::ui::render::sunk_cells;
+    // B2, C2, D2 are hits, then C2's neighbour E2 sinks the destroyer: it
+    // lies on D2-E2, the only place through E2 on earlier hits. B2 and C2
+    // stay open hits.
+    let mut s = session();
+    for line in ["B2 h", "C2 h", "D2 h", "E2 s destroyer"] {
+        assert!(matches!(s.handle(line), Reply::Next(_)), "{line}");
+    }
+    let cell = |name: &str| battleship::engine::Cell::parse(name).unwrap().bit();
+    assert_eq!(sunk_cells(s.knowledge()), cell("D2") | cell("E2"));
+    // A cruiser sunk at the crossing of two lines of hits is not clear:
+    // only the sinking cell is sure.
+    let mut s = session();
+    for line in ["E4 h", "E6 h", "D5 h", "F5 h", "E5 s cruiser"] {
+        assert!(matches!(s.handle(line), Reply::Next(_)), "{line}");
+    }
+    assert_eq!(sunk_cells(s.knowledge()), cell("E5"));
+    let Reply::Info(board) = s.handle("b") else { panic!() };
+    assert_eq!(board.lines().nth(5).unwrap(), "  5 . . . X # X . . . .");
+}
+
+#[test]
+fn the_helper_gives_the_hit_chance_and_other_cells() {
+    let mut s = session();
+    let first = s.suggestion().unwrap();
+    // On an empty board a middle cell holds a ship in about 21% of the fleets.
+    let chance = s.hit_chance(first).unwrap();
+    assert!((0.17..0.25).contains(&chance), "{chance}");
+    let others = s.alternatives(3);
+    assert_eq!(others.len(), 3);
+    assert!(others.iter().all(|(cell, _)| *cell != first));
+    assert!(others.windows(2).all(|w| w[0].1 >= w[1].1));
+    // After a hit the cells next to it are far more likely.
+    s.handle("h");
+    let next = s.suggestion().unwrap();
+    assert!(s.hit_chance(next).unwrap() > 0.3);
+    let Reply::Info(board) = s.handle("c") else { panic!() };
+    assert_eq!(board.lines().count(), 12);
+    assert_eq!(board.matches("   -").count(), 1);
+}
+
+#[test]
+fn the_helper_says_when_no_fleet_fits_the_answers() {
+    // A hit at A1 with misses at B1 and A2: no ship can lie on A1.
+    let mut s = session();
+    s.handle("A1 h");
+    assert!(s.answers_fit());
+    s.handle("B1 m");
+    assert!(s.answers_fit());
+    // The answer is recorded all the same: the wrong one may be older.
+    assert!(matches!(s.handle("A2 m"), Reply::Next(_)));
+    assert!(!s.answers_fit());
+    assert!(s.suggestion().is_some());
+    assert!(s.hit_chance(s.suggestion().unwrap()).is_none());
+    // Taking the answer back repairs it.
+    s.handle("u");
+    s.handle("A2 h");
+    assert!(s.answers_fit());
+
+    let mut out = Vec::new();
+    let mut s = session();
+    run_loop(&mut s, "A1 h\nB1 m\nA2 m\nq\n".as_bytes(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("No fleet fits these answers"), "{text}");
+}
+
+#[test]
+fn the_helper_never_suggests_a_cell_that_no_fleet_can_use() {
+    // Only the carrier is afloat, A1 is an open hit, and the misses leave
+    // A1-E1 as its only place. `density` alone answers a cell elsewhere.
+    let shots = "J10:h,I10:s:destroyer,J8:h,I8:h,H8:s:cruiser,J6:h,I6:h,H6:s:submarine,J4:h,I4:h,H4:h,G4:s:battleship,A1:h,A2:m";
+    let s = Session::with_shots(by_name("density", 1).unwrap(), shots).unwrap();
+    let cell = s.suggestion().unwrap();
+    assert_eq!(cell.to_string().chars().last(), Some('1'), "{cell}");
+    assert!(cell.row() == 0 && (1..5).contains(&cell.col()), "{cell}");
+    assert!((s.hit_chance(cell).unwrap() - 1.0).abs() < 1e-9);
 }

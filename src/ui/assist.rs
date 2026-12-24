@@ -3,7 +3,7 @@
 
 use super::render::{fleet_status, target_board};
 use crate::engine::{Cell, Outcome, ShipKind};
-use crate::strategy::{Knowledge, Shooter};
+use crate::strategy::{Knowledge, Posterior, Shooter};
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,10 @@ Enter the answer to the suggested shot:
 If you shot another cell, put it first:  C7 m   C7 h   C7 s destroyer
 Other commands:
   u   undo the last answer      b   show the board
+  c   show the hit chance of every open cell, in percent
   n   new game                  ?   this help          q   quit
+The suggested shot is the one that sank the fleet soonest in the tests.
+Now and then another cell has a slightly higher hit chance.
 ";
 
 /// What the helper says after one line of input.
@@ -38,14 +41,29 @@ pub struct Session {
     shooter: Box<dyn Shooter>,
     knowledge: Knowledge,
     suggestion: Option<Cell>,
-    /// How long the strategy took for the current suggestion.
+    /// Counts the fleets that fit the answers, for the hit chances.
+    judge: Posterior,
+    /// The chance of a ship in each cell. `None` when no fleet fits the
+    /// answers, or when the game is over.
+    chances: Option<[f64; 100]>,
+    /// How long the helper took for the current suggestion and its chances.
     pub last_think: Duration,
 }
 
 impl Session {
     pub fn new(shooter: Box<dyn Shooter>) -> Session {
-        let mut session =
-            Session { shooter, knowledge: Knowledge::new(), suggestion: None, last_think: Duration::ZERO };
+        Session::from_knowledge(shooter, Knowledge::new())
+    }
+
+    fn from_knowledge(shooter: Box<dyn Shooter>, knowledge: Knowledge) -> Session {
+        let mut session = Session {
+            shooter,
+            knowledge,
+            suggestion: None,
+            judge: Posterior::new(),
+            chances: None,
+            last_think: Duration::ZERO,
+        };
         session.think();
         session
     }
@@ -60,9 +78,7 @@ impl Session {
             let outcome = parse_outcome(&answer).map_err(|e| format!("{item:?}: {e}"))?;
             knowledge.record(cell, outcome).map_err(|e| format!("{item:?}: {e}"))?;
         }
-        let mut session = Session { shooter, knowledge, suggestion: None, last_think: Duration::ZERO };
-        session.think();
-        Ok(session)
+        Ok(Session::from_knowledge(shooter, knowledge))
     }
 
     pub fn knowledge(&self) -> &Knowledge {
@@ -74,15 +90,80 @@ impl Session {
         self.suggestion
     }
 
+    /// False when no fleet fits the answers: one of them must be wrong.
+    pub fn answers_fit(&self) -> bool {
+        self.knowledge.all_sunk() || self.chances.is_some()
+    }
+
+    /// The chance of a hit at an open cell, from 0 to 1. `None` when no
+    /// fleet fits the answers or the game is over.
+    pub fn hit_chance(&self, cell: Cell) -> Option<f64> {
+        self.chances.map(|chances| chances[cell.index()])
+    }
+
+    /// The open cells with the highest hit chance, best first, without the
+    /// suggested cell.
+    pub fn alternatives(&self, count: usize) -> Vec<(Cell, f64)> {
+        let Some(chances) = self.chances else { return Vec::new() };
+        let mut cells: Vec<(Cell, f64)> = self
+            .knowledge
+            .open_cells()
+            .filter(|cell| Some(*cell) != self.suggestion)
+            .map(|cell| (cell, chances[cell.index()]))
+            .filter(|(_, chance)| *chance > 0.0)
+            .collect();
+        cells.sort_by(|a, b| b.1.partial_cmp(&a.1).expect("a chance is a number").then(a.0.index().cmp(&b.0.index())));
+        cells.truncate(count);
+        cells
+    }
+
     fn think(&mut self) {
+        self.chances = None;
         self.suggestion = if self.knowledge.all_sunk() {
             None
         } else {
             let start = Instant::now();
-            let cell = self.shooter.next_shot(&self.knowledge);
+            let mut cell = self.shooter.next_shot(&self.knowledge);
+            self.chances = self.judge.chances(&self.knowledge);
+            // The strategy can pick a cell that no fitting fleet uses. Then
+            // the most likely cell is the better advice.
+            if let Some(chances) = self.chances {
+                if chances[cell.index()] <= 0.0 {
+                    let best = self.knowledge.open_cells().max_by(|a, b| {
+                        chances[a.index()].partial_cmp(&chances[b.index()]).expect("a chance is a number").then(b.index().cmp(&a.index()))
+                    });
+                    cell = best.unwrap_or(cell);
+                }
+            }
             self.last_think = start.elapsed();
             Some(cell)
         };
+    }
+
+    /// The hit chance of every open cell in percent, as a board.
+    pub fn chance_board(&self) -> String {
+        let Some(chances) = self.chances else {
+            return "No hit chances: no fleet fits the answers, or the game is over.".to_string();
+        };
+        let mut out = String::from("    ");
+        for col in 0..10u8 {
+            out.push_str(&format!("{:>4}", (b'A' + col) as char));
+        }
+        out.push('\n');
+        for row in 0..10 {
+            out.push_str(&format!("{:>4}", row + 1));
+            for col in 0..10 {
+                let cell = Cell::new(row, col).expect("on the board");
+                if self.knowledge.is_shot(cell) {
+                    out.push_str("   -");
+                } else {
+                    out.push_str(&format!("{:>4.0}", chances[cell.index()] * 100.0));
+                }
+            }
+            out.push('\n');
+        }
+        out.push_str("Chance of a hit in percent. - marks a cell that was shot.\n");
+        out
     }
 
     fn after_change(&mut self) -> Reply {
@@ -102,6 +183,7 @@ impl Session {
             "q" | "quit" | "exit" => return Reply::Quit,
             "?" | "help" => return Reply::Info(HELP.to_string()),
             "b" | "board" => return Reply::Info(self.board()),
+            "c" | "chances" => return Reply::Info(self.chance_board()),
             "n" | "new" => {
                 self.knowledge = Knowledge::new();
                 return self.after_change();
@@ -151,7 +233,7 @@ impl Session {
     /// The board and the fleet status as text.
     pub fn board(&self) -> String {
         format!(
-            "{}{}\n. open   o miss   X hit   # sinking shot   * suggested shot\n",
+            "{}{}\n. open   o miss   X hit   # sunk ship   * suggested shot\n",
             target_board(&self.knowledge, self.suggestion),
             fleet_status(&self.knowledge)
         )
@@ -213,13 +295,26 @@ pub fn run_loop(
 }
 
 fn prompt(session: &Session, output: &mut impl Write) -> std::io::Result<()> {
-    match session.suggestion() {
-        Some(cell) => write!(
-            output,
-            "Next shot: {cell}   (found in {:.1} ms)\n{cell}> ",
-            session.last_think.as_secs_f64() * 1e3
-        )?,
-        None => write!(output, "> ")?,
+    let Some(cell) = session.suggestion() else {
+        write!(output, "> ")?;
+        return output.flush();
+    };
+    let think = session.last_think.as_secs_f64() * 1e3;
+    match session.hit_chance(cell) {
+        Some(chance) => {
+            writeln!(output, "Next shot: {cell}   hit chance {:.0}%   (found in {think:.1} ms)", chance * 100.0)?;
+            let others: Vec<String> =
+                session.alternatives(3).iter().map(|(c, p)| format!("{c} {:.0}%", p * 100.0)).collect();
+            if !others.is_empty() {
+                writeln!(output, "Other cells by hit chance: {}. c shows all.", others.join(", "))?;
+            }
+        }
+        None => {
+            writeln!(output, "! No fleet fits these answers, so one of them must be wrong.")?;
+            writeln!(output, "! b shows the board. u takes back the last answer; repeat it to go further back.")?;
+            writeln!(output, "Next shot, as a guess: {cell}   (found in {think:.1} ms)")?;
+        }
     }
+    write!(output, "{cell}> ")?;
     output.flush()
 }

@@ -7,17 +7,15 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 
 1. **Use the memory when shooting**: weigh the places of each ship by where this opponent put it before. Measure the gain with `battleship learn`, and the guards (no habit, changed habit).
 2. **Use the memory when placing ships**: keep the fleet off the cells the opponent searches first.
-3. **Helper**: warn when the answers fit no layout (`some_layout_fits`), show the hit chance and the next best cells, mark sunk ships.
-4. **Random choice among near-equal cells** in real games, so a person cannot learn the bot's opening.
-5. **Playouts** (from turn 9): for the few best cells, play sampled layouts to the end with `density` and take the cell with the fewest shots. Assumed budget: 20 ms per move, not measured.
-6. Ship placement of the bot against a strong shooter.
+3. **Random choice among near-equal cells** in real games, so a person cannot learn the bot's opening.
+4. **Playouts** (from turn 9): for the few best cells, play sampled layouts to the end with `density` and take the cell with the fewest shots. Assumed budget: 20 ms per move, not measured.
+5. Ship placement of the bot against a strong shooter.
 - From the review of turn 7: on paper the bot learns a layout only when it wins, so hard layouts are counted too rarely. When the person wins, offer to type the fleet in.
 - From playing against the bot (turn 6): `density` has no random choice, so the bot opens every game with the same shots (F5, E6, ...). A person can learn that order and keep ships off it. The bot needs a random choice among near-equal cells in real games.
-- From playing the helper as a user (turn 5): it shows one cell and no reason. Show the chance of a hit, and the next best cells for when the person wants another shot.
-- From playing: the board marks the sinking shot only. Mark all cells of a sunk ship when they are clear.
 - From playing: a fleet on the edges took `density` 60 shots. That is a habit the learning should catch.
-- From the review of turn 4: `density` can advise a cell that no ship can hold late in a game. Turn 9 showed that the full-layout strategy is not stronger, so it does not replace `density`; the helper can use it late in a game, where it is exact and fast (item 3).
-- Later, for the battle helper: `Knowledge::record` catches plain slips only. An answer that no layout fits (found by the turn 2 review) must be caught by the layout search and reported to the person.
+- From playing at turn 10: the helper suggests the `density` cell and shows true hit chances next to it. Now and then another cell has a higher chance, which a person may find odd. The help text explains it in two lines.
+- From playing at turn 10: when no fleet fits, the helper cannot say which answer is wrong. It could test which single answer, when taken back, makes the board fit again.
+- From playing at turn 10: `play` gives the person no hint. A `hint` command could run the helper on the person's shots.
 
 ## Done
 
@@ -37,3 +35,4 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 
 - Nick Berry, DataGenetics, "Battleship" (2011), http://www.datagenetics.com/blog/december32011/ : random shots (median 97), hunt/target with a stack, parity, and the probability density method (median 42 over 100 million games).
 - C. Liam Brown, "Battleship Probability Calculator: Methodology", https://cliambrown.com/battleship/methodology.php : count all layouts that agree with the board, or sample them when there are too many; 30,093,975,536 layouts on an empty board; a learning mode that uses where players put ships.
+| 10 | build | Battle helper, from the pain points of turn 5: hit chance of the suggested cell, the three next best cells, `c` for the chance of every cell, all cells of a sunk ship marked `#` when they are clear, and a warning when no fleet fits the answers. Played as a user again | 93 tests pass (4 new). The helper never suggests a cell that no fitting fleet uses: it then takes the most likely cell. One answer with chances takes about 1 ms early in a game (p95 1.7 ms, from turn 9). |

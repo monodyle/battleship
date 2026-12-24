@@ -220,7 +220,7 @@ impl Game {
             Human::OnPaper => text.push_str(&target_board(self.bot.knowledge(), None)),
         }
         text.push_str(&fleet_status(self.bot.knowledge()));
-        text.push_str("\n. open   o miss   X hit   # sinking shot   letters: your ships\n");
+        text.push_str("\n. open   o miss   X hit   # sunk ship   letters: your ships\n");
         text
     }
 }
