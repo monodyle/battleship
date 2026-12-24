@@ -166,6 +166,58 @@ fn parity_hunting_stays_on_even_cells() {
     }
 }
 
+/// The next shot of `density` after these answers.
+fn density_shot(history: &[(&str, Outcome)]) -> Cell {
+    let history: Vec<(Cell, Outcome)> = history.iter().map(|&(at, outcome)| (c(at), outcome)).collect();
+    let knowledge = Knowledge::from_history(&history).unwrap();
+    by_name("density", 0).unwrap().next_shot(&knowledge)
+}
+
+#[test]
+fn density_is_much_better_than_parity_hunting() {
+    let parity = bench::run("hunt-parity", SeedSet::A, 1000, 2).unwrap();
+    let density = bench::run("density", SeedSet::A, 1000, 2).unwrap();
+    let (mean, se) = paired_difference(&parity.shots, &density.shots);
+    assert!(mean + 5.0 * se < -10.0, "{mean} +- {se}");
+}
+
+#[test]
+fn density_starts_in_the_middle_and_finishes_a_found_ship() {
+    let first = density_shot(&[]);
+    assert!((4..=5).contains(&first.row()) && (4..=5).contains(&first.col()), "{first}");
+    let next = density_shot(&[("B2", Outcome::Hit)]);
+    assert!(c("B2").neighbors().any(|n| n == next), "{next}");
+    // Two hits in a line: go on along the line.
+    let next = density_shot(&[("E5", Outcome::Hit), ("F5", Outcome::Hit)]);
+    assert!([c("D5"), c("G5")].contains(&next), "{next}");
+}
+
+#[test]
+fn density_leaves_a_sunk_ship_alone() {
+    let ship = [("E5", Outcome::Hit), ("F5", Outcome::Hit), ("G5", Outcome::Sunk(ShipKind::Cruiser))];
+    let next = density_shot(&ship);
+    assert!(ship.iter().all(|(at, _)| c(at).neighbors().all(|n| n != next)), "{next}");
+}
+
+#[test]
+fn density_finds_the_hits_that_a_sunk_ship_leaves_open() {
+    // The destroyer is F5-G5, so E5 belongs to another ship.
+    let sunk = Outcome::Sunk(ShipKind::Destroyer);
+    let next = density_shot(&[("E5", Outcome::Hit), ("F5", Outcome::Hit), ("G5", sunk)]);
+    assert!([c("D5"), c("E4"), c("E6")].contains(&next), "{next}");
+    // F5 was hit after the destroyer sank at E5, so the destroyer is D5-E5.
+    let next = density_shot(&[("D5", Outcome::Hit), ("E5", sunk), ("F5", Outcome::Hit)]);
+    assert!([c("G5"), c("F4"), c("F6")].contains(&next), "{next}");
+    // The mirror case: F5 was hit before the destroyer sank at E5, and D5
+    // after. The destroyer is E5-F5, so D5 is open. Without the rule "a sunk
+    // ship lies on cells hit before its sinking shot" this would be unclear.
+    let next = density_shot(&[("F5", Outcome::Hit), ("E5", sunk), ("D5", Outcome::Hit)]);
+    assert!([c("C5"), c("D4"), c("D6")].contains(&next), "{next}");
+    // Unclear: the destroyer is D5-E5 or E4-E5. The other hit is still open.
+    let next = density_shot(&[("D5", Outcome::Hit), ("E4", Outcome::Hit), ("E5", sunk)]);
+    assert!(["D5", "E4"].iter().any(|at| c(at).neighbors().any(|n| n == next)), "{next}");
+}
+
 /// A strategy that breaks the rules: it always shoots A1.
 struct Stubborn;
 impl Shooter for Stubborn {

@@ -4,10 +4,12 @@
 //! cell to shoot. The knowledge holds only what a real player has heard:
 //! the shots so far and the answer to each. A strategy never gets the fleet.
 
+mod density;
 mod hunt_target;
 mod knowledge;
 mod random;
 
+pub use density::Density;
 pub use hunt_target::HuntTarget;
 pub use knowledge::{Knowledge, KnowledgeError};
 pub use random::RandomShooter;
@@ -48,6 +50,11 @@ pub const STRATEGIES: &[Entry] = &[
         name: "hunt-parity",
         about: "like hunt, but hunts on every second cell only",
         build: |seed| Box::new(HuntTarget::new(seed, true)),
+    },
+    Entry {
+        name: "density",
+        about: "the cell that the most placements of the ships afloat cover",
+        build: |_| Box::new(Density::new()),
     },
 ];
 

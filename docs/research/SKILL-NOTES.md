@@ -44,3 +44,23 @@ Worked well:
 - The "Next step" section of the checkpoint. It named the same hypothesis as the roadmap and added a point I had missed: break ties by a fixed rule so that close variants share their luck.
 - The "Orchestrator review" section appended to the checkpoint copy. It is the natural place for protocol changes.
 - A sub-agent wall time of about 6 minutes for the whole baseline.
+
+## Project turn 4 / research turn 001: density strategy (KEEP)
+
+Part used: "Turn process", "Writing the brief", the brief template, "Verdict rules", "Scoring rules", trap 4.
+
+In the way:
+
+1. **The patch command of the template loses new files.** Template: "The proposed code diff: `git diff -- {{CODE_PATHS}} > docs/research/{{PROJECT}}/progression/turn-{{NNN}}.patch`". A plain `git diff` does not show untracked files, and a new strategy is a new file. I saw this before the turn and wrote `git add -N src tests && git diff --output=... -- src tests` in the brief. Without that the kept patch would have had the registry line and no strategy. Cost: none this time, a lost turn for someone who copies the template. Wanted: `git add -N` in the template.
+2. **"One hypothesis per turn. Two changes in one turn void the result." (line 81) says nothing about parameters.** The density method has a weight and a tie-break. The sub-agent tried 6 weights and 5 tie-breaks on set A. I allowed this in the brief ("parameters of this one hypothesis"). The second seed set is what makes this safe: a choice among 30 variants on one set can fit that set. Wanted: a sentence that a sweep inside the hypothesis is allowed when a held-out input confirms the pick.
+3. **"NEVER runs experiments itself" (line 43) against "NEVER accepts a sub-agent verdict without reviewing the numbers" (line 43, same paragraph).** To review, I applied the patch and ran the confirm command (set B, 5 seconds) myself. That is a measurement by the orchestrator. I read the rule as: the orchestrator does not explore, but it may re-run the reported command. Wanted: say so. A re-run is the cheapest check against a made-up or stale number.
+4. **The verdict line of the template has one metric.** "`TURN NNN DONE: <keep/discard/blocked> <metric before> -> <after>`". With two seed sets I asked for both pairs.
+
+Corrected verdict text (not the verdict): the sub-agent wrote "The result fits the source: Berry reports a median of 42, here it is 44." The two tests differ in boards and rules, so I corrected the reading in the review section. Trap 4 ("Review verdicts for artifacts") covers numbers; comparisons with outside results need the same care.
+
+Worked well:
+
+- "Next step: the single best hypothesis for the next turn, supported by your numbers." The sub-agent broke the misses down by phase (21.6 of 27 misses come while hunting, 8 with one ship afloat). That table tells the next two turns where a gain can come from.
+- "If a number surprises you, find the cause before you report it." Three rules for unclear sunk ships gave the same shot count in every game. The sub-agent suspected a bug, counted the cases, and found that the case never occurs in 10,000 games. It then said plainly that the benchmark does not test that rule.
+- Code stays uncommitted, the patch is applied by the orchestrator. `git apply` on the branch worked at once.
+- Wall time of the sub-agent: about 35 minutes, most of it in sweeps of 400,000 games.
