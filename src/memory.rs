@@ -311,9 +311,15 @@ impl Memory {
 
     /// One line for a person: what is remembered.
     pub fn summary(&self) -> String {
+        // Old games fade, so the counts are not whole numbers.
+        let n = |x: f64| if x.fract() == 0.0 { format!("{x}") } else { format!("{x:.1}") };
+        let faded = [self.layouts, self.full_layouts, self.shot_games].iter().any(|x| x.fract() != 0.0);
         format!(
-            "{} layouts ({} ship by ship) and the shots of {} games",
-            self.layouts, self.full_layouts, self.shot_games
+            "{} layouts ({} ship by ship) and the shots of {} games{}",
+            n(self.layouts),
+            n(self.full_layouts),
+            n(self.shot_games),
+            if faded { " (older games count less)" } else { "" }
         )
     }
 

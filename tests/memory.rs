@@ -244,3 +244,15 @@ fn it_is_saved_to_a_file_and_loaded_again() {
     assert!(Memory::load(&path).unwrap_err().contains("anna.txt"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_summary_is_short_after_fading() {
+    let mut memory = Memory::new();
+    assert_eq!(memory.summary(), "0 layouts (0 ship by ship) and the shots of 0 games");
+    let fleet = Fleet::random(&mut StdRng::seed_from_u64(1));
+    for _ in 0..3 {
+        memory.fade(0.98);
+        memory.record_layout(&fleet);
+    }
+    assert_eq!(memory.summary(), "2.9 layouts (2.9 ship by ship) and the shots of 0 games (older games count less)");
+}

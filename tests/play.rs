@@ -376,3 +376,76 @@ fn a_finished_game_is_remembered() {
         assert_eq!(memory.ship_count(cell) == 1.0, fleet(7).occupied() & cell.bit() != 0);
     }
 }
+
+/// Shots a bot needs to sink a fleet, playing through the bot interface.
+fn shots_to_sink(bot: &mut Bot, target: &Fleet) -> usize {
+    let mut board = TargetBoard::new(target.clone());
+    while !board.all_sunk() {
+        let cell = bot.next_shot();
+        let outcome = board.fire(cell).unwrap();
+        bot.hear(cell, outcome).unwrap();
+    }
+    board.shots_fired()
+}
+
+#[test]
+fn the_bot_of_a_game_uses_what_it_remembers_of_the_opponent() {
+    use battleship::memory::Memory;
+    use battleship::ui::play::learning_bot;
+    // With nothing remembered it plays as the default bot.
+    let mut plain = bot(1);
+    let mut fresh = learning_bot(&Memory::new(), &mut StdRng::seed_from_u64(1));
+    assert_eq!(fresh.next_shot(), plain.next_shot());
+    // A person who laid the same fleet in 20 games is found much sooner.
+    let favourite = fleet(42);
+    let mut memory = Memory::new();
+    for _ in 0..20 {
+        memory.record_layout(&favourite);
+    }
+    let needs_plain = shots_to_sink(&mut bot(1), &favourite);
+    let needs_learned = shots_to_sink(&mut learning_bot(&memory, &mut StdRng::seed_from_u64(1)), &favourite);
+    assert!(needs_learned <= 25 && needs_learned + 10 <= needs_plain, "{needs_learned} against {needs_plain}");
+    // The bot still wins when the person plays another fleet this time.
+    let other = fleet(43);
+    let mut learned = learning_bot(&memory, &mut StdRng::seed_from_u64(1));
+    assert!(shots_to_sink(&mut learned, &other) <= 100);
+    assert_eq!(learned.illegal_shots(), 0);
+}
+
+#[test]
+fn after_a_win_on_paper_the_person_can_type_the_fleet_in() {
+    use battleship::memory::Memory;
+    let human_fleet = fleet(7);
+    let mut referee = TargetBoard::new(human_fleet.clone());
+    let (mut game, _) = Game::new(bot(5), Human::OnPaper, false);
+    let mut memory = Memory::new();
+    assert!(game.remember_paper_fleet(&mut memory, &human_fleet).is_err(), "the game is not over");
+    // The person shoots the bot's ships one cell after another and wins.
+    let mut targets = cells_of(&fleet(5)).into_iter();
+    loop {
+        match game.turn() {
+            Turn::BotWaits(cell) => {
+                let answer = truthful(&mut referee, cell);
+                game.handle(&answer).unwrap();
+            }
+            Turn::HumanShoots => {
+                game.handle(&targets.next().unwrap().to_string()).unwrap();
+            }
+            Turn::Over { human_won } => {
+                assert!(human_won);
+                break;
+            }
+        }
+    }
+    assert!(game.fleet_is_unknown());
+    assert!(game.remember(&mut memory));
+    assert_eq!((memory.layouts(), memory.shot_games()), (0.0, 1.0));
+    // A fleet that does not fit the answers of the game is refused.
+    let wrong = (8..60).map(fleet).find(|f| game.remember_paper_fleet(&mut memory.clone(), f).is_err()).unwrap();
+    let problem = game.remember_paper_fleet(&mut memory, &wrong).unwrap_err();
+    assert!(problem.contains("does not fit the game"), "{problem}");
+    assert_eq!(memory.layouts(), 0.0);
+    // The true fleet is remembered, ship by ship.
+    game.remember_paper_fleet(&mut memory, &human_fleet).unwrap();
+    assert_eq!((memory.layouts(), memory.full_layouts()), (1.0, 1.0));
+}
