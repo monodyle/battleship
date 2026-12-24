@@ -202,7 +202,7 @@ All on set A with `battleship playout --settings ... --games N --skip M`. Below 
 | the same with `work=100` | 4000-4089 | -0.424 +-0.049 | 7.9 |
 | the same with `work=50` | 4000-4089 | -0.393 +-0.052 | 5.1 |
 
-Where the table names no other value: 6 + 2 candidates, first drop after 128 layouts, drop 2.5. The defaults changed since, so a repeat must spell the settings out, for example `margin=2:layouts=1024:first=128:drop=2.5:from=0`. The played differences of these short runs went from -1.7 to +1.1 with standard errors of 0.4 to 1.4, so they say nothing.
+Where the table names no other value: 6 + 2 candidates, first drop after 128 layouts, drop 2.5. The defaults changed since, so a repeat must spell the settings out, for example `margin=2:layouts=1024:first=128:drop=2.5:keep=2.5:from=0` for the rows marked (b); the row marked (a) needs `keep=1.5`. (The reviewer found that the example lacked `keep`; with it the row of games 0-59 repeats exactly.) The played differences of these short runs went from -1.7 to +1.1 with standard errors of 0.4 to 1.4, so they say nothing.
 
 What they say:
 
@@ -272,5 +272,7 @@ Corrected interpretation:
 
 - The guard is "p95 under 100 ms" and it passes at about half the limit (49 to 60 ms). Single moves reach 0.2 to 0.3 s. For a person in a live battle that is still an answer at once, but the margin is far smaller than for `density` (0.01 ms).
 - The gain is 0.35 shots of 44, or one point of win rate against `density`. It costs 600 lines of code and makes `tests/strategies.rs` take 4 minutes. It is kept for the record of goal 1, "best strategy found and measured".
-- Why it is not the default: it has no random choice, so a learning opponent can hide from it as from `density` (turn 004), and that costs about 5 shots against 0.35 gained. Playouts on top of `density-mixed`, or with remembered weights, are not measured.
+- Why it is not the default: it has no random choice. I expect that a learning opponent can hide from it as from `density`; that cost `density` about 5 shots (turn 004 and turn 14), against 0.35 gained here. This is expected, not measured: no run pits `playout` against `learner`. Playouts on top of `density-mixed`, or with remembered weights, are not measured either.
 - Set A was used to choose the settings (games 0 to 4299). Set B is the clean number: -0.35.
+
+Fresh review (after the ruling): changes needed, all made. The claim about the margin is now limited to the setting it was seen in; the repeat recipe has `keep`; the help text of `battleship playout` is right; "a learning opponent can hide from it" is marked as expected, not measured; a unit test compares the list of fitting layouts with the full count. The reviewer confirmed by reading and by tests that `playout` uses only `Knowledge`, that it cannot shoot an illegal cell, and that the fast playout is a game of `density`. So the code on the branch differs from `turn-006.patch` by the help text and that test.

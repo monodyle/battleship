@@ -867,6 +867,61 @@ mod tests {
         }
     }
 
+    fn shares(layouts: &[Layout]) -> [f64; CELLS] {
+        let mut cells = [0.0; CELLS];
+        for layout in layouts {
+            let all = layout.iter().fold(0, |a, m| a | m);
+            (0..CELLS).filter(|&c| all >> c & 1 == 1).for_each(|c| cells[c] += 1.0 / layouts.len() as f64);
+        }
+        cells
+    }
+
+    #[test]
+    fn the_list_of_fitting_layouts_is_whole_late_and_even_when_drawn() {
+        use Outcome::{Hit, Miss, Sunk};
+        // Many layouts fit: the drawn ones have the shares of the full count.
+        let early = knowledge(&[
+            ("E5", Hit), ("F5", Hit), ("G5", Sunk(ShipKind::Cruiser)), ("C2", Miss), ("H8", Miss), ("B7", Hit),
+            ("I3", Hit),
+        ]);
+        let full = Posterior { exact_steps: f64::INFINITY, ..Posterior::new() };
+        let expected = full.chances(&early).unwrap();
+        let (drawn, whole) = fitting_layouts(&early, 20_000, 3);
+        assert!(!whole);
+        assert_eq!(drawn.len(), 20_000);
+        for (a, b) in expected.iter().zip(&shares(&drawn)) {
+            assert!((a - b).abs() < 0.015, "{a} against {b}");
+        }
+        // Few layouts fit: the list is whole, each layout fits, none comes
+        // twice, and the shares are those of the full count.
+        let mut history = vec![
+            ("A1", Hit), ("B1", Hit), ("C1", Hit), ("D1", Hit), ("E1", Sunk(ShipKind::Carrier)),
+            ("A3", Hit), ("B3", Hit), ("C3", Hit), ("D3", Sunk(ShipKind::Battleship)),
+            ("A5", Hit), ("B5", Hit), ("C5", Sunk(ShipKind::Cruiser)),
+        ];
+        // Misses on the whole right half and on row 2.
+        let misses: Vec<String> = (1..=10)
+            .flat_map(|row| "FGHIJ".chars().map(move |col| format!("{col}{row}")))
+            .chain("ABCDE".chars().map(|col| format!("{col}2")))
+            .collect();
+        history.extend(misses.iter().map(|at| (at.as_str(), Miss)));
+        for extra in [&[][..], &[("A7", Hit)], &[("A7", Hit), ("B9", Hit), ("D8", Miss)]] {
+            let late = knowledge(&[&history[..], extra].concat());
+            let (list, whole) = fitting_layouts(&late, 2_048, 1);
+            assert!(whole && !list.is_empty(), "{} layouts", list.len());
+            let mut sorted = list.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(sorted.len(), list.len(), "a layout comes twice");
+            let expected = full.chances(&late).unwrap();
+            let found = shares(&list);
+            for cell in late.open_cells() {
+                let (a, b) = (expected[cell.index()], found[cell.index()]);
+                assert!((a - b).abs() < 1e-9, "{cell:?}: {a} against {b}");
+            }
+        }
+    }
+
     /// Weights that sit almost only in the 5 x 5 corner at A1.
     fn packed(rest: f64) -> Weights {
         let corner = (0..5).fold(0u128, |mask, row| mask | 0b11111 << (row * SIZE));
