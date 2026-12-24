@@ -2,8 +2,9 @@
 //! shoot and to place its ships.
 
 use crate::engine::{Cell, Fleet, Outcome};
+use crate::habits::placement_weights;
 use crate::memory::Memory;
-use crate::strategy::{by_name, Shooter, DEFAULT};
+use crate::strategy::{by_name, Density, Shooter, DEFAULT};
 use rand::RngCore;
 
 /// What the bot does with its memory.
@@ -21,8 +22,9 @@ pub struct LearnConfig {
 impl LearnConfig {
     /// A bot that records but does not use what it recorded.
     pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, keep: 1.0 };
-    /// The settings the bot plays with.
-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, keep: 1.0 };
+    /// The settings the bot plays with. It forgets 2% per game: after a change
+    /// of habits the old layouts then lose their say sooner.
+    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, keep: 0.98 };
 }
 
 pub struct Learner {
@@ -37,6 +39,11 @@ impl Learner {
 
     /// The shooter for the next game against this opponent.
     pub fn shooter(&self, seed: u64) -> Box<dyn Shooter> {
+        if self.config.use_layouts {
+            if let Some(weights) = placement_weights(&self.memory) {
+                return Box::new(Density::with_weights(weights));
+            }
+        }
         by_name(DEFAULT, seed).expect("the default strategy exists")
     }
 

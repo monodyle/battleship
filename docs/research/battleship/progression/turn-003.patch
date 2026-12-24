@@ -1,0 +1,855 @@
+diff --git a/src/habits.rs b/src/habits.rs
+new file mode 100644
+index 0000000..a577d79
+--- /dev/null
++++ b/src/habits.rs
+@@ -0,0 +1,299 @@
++//! Where this opponent is likely to put each ship: a weight for every
++//! placement, made from the counts in a [`Memory`].
++//!
++//! Few games are remembered, and a ship has 120 to 180 places, so the counts
++//! alone say little. Two simple models of a person read them:
++//!
++//! - A taste for parts of the board. A smooth map gives every cell a value,
++//!   and a placement is `exp(sum of its cells)` times as likely as without a
++//!   taste. The map has 24 numbers. A prior holds them near 0, so that a few
++//!   games move them a little and many games move them freely.
++//! - Favourite places. The opponent repeats a place used before with chance
++//!   `n / (n + alpha)` after `n` games, and else follows the taste. How much
++//!   to believe in repeats comes from the repeats seen so far: opponents
++//!   without favourites almost never put five ships on old places.
++
++use crate::engine::layout::placements;
++use crate::engine::{Cell, Orientation, CELLS, FLEET, SIZE};
++use crate::memory::{Memory, Spot};
++use std::f64::consts::PI;
++use std::sync::OnceLock;
++
++/// Waves along each side of the board: 0 to 4 half waves.
++const WAVES: usize = 5;
++/// The numbers of the map: every pair of waves but the flat one.
++const TERMS: usize = WAVES * WAVES - 1;
++
++/// The first belief that an opponent has a taste, and how strong it may be:
++/// the spread of the numbers of the map.
++const TASTE: f64 = 0.5;
++const TASTES: [f64; 3] = [0.05, 0.1, 0.2];
++/// Below this belief in a habit the bot shoots as without a memory. Weights
++/// that only say "perhaps" cost shots: they break the even pattern of the
++/// search for nothing. The limit is below the first belief, so the bot leans
++/// weakly to the layouts of the first games, until they speak against a habit.
++const HABIT: f64 = 0.35;
++/// The repeating opponents that are thought possible: a small `alpha`
++/// repeats often. The first belief in each is `REPEATER`.
++const ALPHAS: [f64; 3] = [1.0, 4.0, 16.0];
++const REPEATER: f64 = 0.02;
++
++type Terms = [f64; TERMS];
++
++/// One placement: its spot in the memory and its terms, summed over its cells.
++struct Place {
++    spot: Spot,
++    terms: Terms,
++    /// The chance of this place for an opponent without habits.
++    plain: f64,
++}
++
++struct Tables {
++    /// The terms of each cell.
++    cells: [Terms; CELLS],
++    /// Every placement by ship, in the order of `placements`.
++    places: [Vec<Place>; 5],
++}
++
++fn tables() -> &'static Tables {
++    static TABLES: OnceLock<Tables> = OnceLock::new();
++    TABLES.get_or_init(|| {
++        let wave = |k: usize, x: usize| (PI * k as f64 * (x as f64 + 0.5) / SIZE as f64).cos();
++        let mut cells = [[0.0; TERMS]; CELLS];
++        for cell in Cell::all() {
++            for (t, term) in cells[cell.index()].iter_mut().enumerate() {
++                *term = wave((t + 1) / WAVES, cell.row()) * wave((t + 1) % WAVES, cell.col());
++            }
++        }
++        let masks = FLEET.map(|kind| placements(SIZE, SIZE, kind.len()));
++        // Ships of a uniform layout keep out of each other's way, so places
++        // that leave the others more room are a little more likely. Taking
++        // the other ships one by one is close enough.
++        let room = |ship: usize, mask: u128| -> f64 {
++            let others = (0..5).filter(|&other| other != ship);
++            others.map(|o| masks[o].iter().filter(|m| **m & mask == 0).count() as f64 / masks[o].len() as f64).product()
++        };
++        let places = FLEET.map(|kind| {
++            let ship = kind.index();
++            let all: f64 = masks[ship].iter().map(|&mask| room(ship, mask)).sum();
++            masks[ship]
++                .iter()
++                .map(|&mask| {
++                    let covered: Vec<Cell> = Cell::all().filter(|c| mask & c.bit() != 0).collect();
++                    let level = covered[0].row() == covered[1].row();
++                    let mut terms = [0.0; TERMS];
++                    for cell in &covered {
++                        add(&mut terms, &cells[cell.index()], 1.0);
++                    }
++                    let orientation = if level { Orientation::Horizontal } else { Orientation::Vertical };
++                    Place { spot: (covered[0], orientation), terms, plain: room(ship, mask) / all }
++                })
++                .collect()
++        });
++        Tables { cells, places }
++    })
++}
++
++fn add(to: &mut Terms, terms: &Terms, times: f64) {
++    for (to, term) in to.iter_mut().zip(terms) {
++        *to += times * term;
++    }
++}
++
++fn dot(a: &Terms, b: &Terms) -> f64 {
++    a.iter().zip(b).map(|(a, b)| a * b).sum()
++}
++
++/// For each ship in `FLEET` order, a weight for each placement, in the order
++/// of `placements(SIZE, SIZE, ship.len())`: how much more often than an
++/// opponent without habits this one puts the ship there. All weights are
++/// above 0. `None` when the memory shows no habit, or is empty.
++pub fn placement_weights(memory: &Memory) -> Option<[Vec<f64>; 5]> {
++    if memory.layouts() <= 0.0 {
++        return None;
++    }
++    let (mut chances, mut habit) = taste_chances(memory);
++    if memory.full_layouts() > 0.0 {
++        habit = habit.max(add_favourites(memory, &mut chances));
++    }
++    if habit < HABIT {
++        return None;
++    }
++    for (chances, places) in chances.iter_mut().zip(&tables().places) {
++        for (chance, place) in chances.iter_mut().zip(places) {
++            *chance /= place.plain;
++        }
++    }
++    Some(chances)
++}
++
++/// The chance of each placement for one map, and the summed
++/// logarithms of what each ship was divided by to make its chances add up to 1.
++fn map_chances(map: &Terms) -> ([Vec<f64>; 5], f64) {
++    let mut logs = 0.0;
++    let chances = tables().places.each_ref().map(|places| {
++        let mut list: Vec<f64> = places.iter().map(|place| place.plain * dot(map, &place.terms).exp()).collect();
++        let sum: f64 = list.iter().sum();
++        list.iter_mut().for_each(|chance| *chance /= sum);
++        logs += sum.ln();
++        list
++    });
++    (chances, logs)
++}
++
++/// The chance of each placement for the taste that the memory shows, and the
++/// belief that there is a taste at all.
++///
++/// It fits one map for each size of taste in `TASTES`. How well each explains
++/// the memory, against no taste, says how much its chances count.
++fn taste_chances(memory: &Memory) -> ([Vec<f64>; 5], f64) {
++    let mut fits = vec![((1.0 - TASTE).ln(), map_chances(&[0.0; TERMS]).0)];
++    let mut map = [0.0; TERMS];
++    for size in TASTES {
++        let evidence = fit(memory, size, &mut map);
++        fits.push((evidence + (TASTE / TASTES.len() as f64).ln(), map_chances(&map).0));
++    }
++    let top = fits.iter().fold(f64::NEG_INFINITY, |top, f| top.max(f.0));
++    let sum: f64 = fits.iter().map(|f| (f.0 - top).exp()).sum();
++    let mut chances = tables().places.each_ref().map(|places| vec![0.0; places.len()]);
++    for (log, fitted) in &fits {
++        let share = (log - top).exp() / sum;
++        for (to, from) in chances.iter_mut().flatten().zip(fitted.iter().flatten()) {
++            *to += share * from;
++        }
++    }
++    (chances, 1.0 - (fits[0].0 - top).exp() / sum)
++}
++
++/// Moves `map` to the most likely map for the remembered ship cells, by
++/// Newton's method. Each step moves to where the remembered layouts, the
++/// expected ones, and the pull to 0 balance. Returns the logarithm of how
++/// much better than no taste a taste of this size explains the memory
++/// (Laplace's method).
++fn fit(memory: &Memory, size: f64, map: &mut Terms) -> f64 {
++    let tables = tables();
++    let games = memory.layouts();
++    let mut seen = [0.0; TERMS];
++    for cell in Cell::all() {
++        add(&mut seen, &tables.cells[cell.index()], memory.ship_count(cell));
++    }
++    // Fine waves get a stronger pull than broad ones.
++    let pull: Terms = std::array::from_fn(|t| {
++        let (rows, cols) = ((t + 1) / WAVES, (t + 1) % WAVES);
++        (rows * rows + cols * cols) as f64 / 4.0 / (size * size)
++    });
++    let mut evidence = 0.0;
++    for _ in 0..20 {
++        let mut slope: Terms = std::array::from_fn(|t| seen[t] - pull[t] * map[t]);
++        let mut bend = [[0.0; TERMS]; TERMS];
++        for t in 0..TERMS {
++            bend[t][t] = pull[t];
++        }
++        let (chances, logs) = map_chances(map);
++        for (places, chances) in tables.places.iter().zip(&chances) {
++            let mut mean = [0.0; TERMS];
++            for (place, chance) in places.iter().zip(chances) {
++                add(&mut mean, &place.terms, *chance);
++            }
++            add(&mut slope, &mean, -games);
++            for (place, chance) in places.iter().zip(chances) {
++                let mut off = place.terms;
++                add(&mut off, &mean, -1.0);
++                for t in 0..TERMS {
++                    let times = games * chance * off[t];
++                    for u in 0..=t {
++                        bend[t][u] += times * off[u];
++                    }
++                }
++            }
++        }
++        factor(&mut bend);
++        evidence = dot(&seen, map) - games * logs;
++        for t in 0..TERMS {
++            evidence += 0.5 * pull[t].ln() - bend[t][t].ln() - 0.5 * pull[t] * map[t] * map[t];
++        }
++        let mut step = solve(&bend, slope);
++        // Far from the answer a full step can overshoot.
++        let longest = step.iter().fold(0.0f64, |m, s| m.max(s.abs()));
++        if longest > 0.5 {
++            step.iter_mut().for_each(|s| *s *= 0.5 / longest);
++        }
++        add(map, &step, 1.0);
++        if longest < 0.01 {
++            break;
++        }
++    }
++    evidence
++}
++
++/// Cholesky's method: writes the symmetric positive `a` as `l` times its
++/// mirror image, and leaves `l` in the lower half. Only that half is read.
++fn factor(a: &mut [Terms; TERMS]) {
++    for i in 0..TERMS {
++        for j in 0..=i {
++            let sum = a[i][j] - (0..j).map(|k| a[i][k] * a[j][k]).sum::<f64>();
++            a[i][j] = if i == j { sum.sqrt() } else { sum / a[j][j] };
++        }
++    }
++}
++
++/// Solves `a x = b` for an `a` that went through `factor`.
++fn solve(l: &[Terms; TERMS], mut b: Terms) -> Terms {
++    for i in 0..TERMS {
++        b[i] = (b[i] - (0..i).map(|k| l[i][k] * b[k]).sum::<f64>()) / l[i][i];
++    }
++    for i in (0..TERMS).rev() {
++        b[i] = (b[i] - (i + 1..TERMS).map(|k| l[k][i] * b[k]).sum::<f64>()) / l[i][i];
++    }
++    b
++}
++
++/// Moves chance to the places used before, as far as the repeats seen so far
++/// speak for an opponent with favourites. Returns the belief in one.
++fn add_favourites(memory: &Memory, chances: &mut [Vec<f64>; 5]) -> f64 {
++    let games = memory.full_layouts();
++    let counts = FLEET.map(|kind| -> Vec<f64> {
++        tables().places[kind.index()].iter().map(|place| memory.spot_count(kind, place.spot)).collect()
++    });
++    // How well each repeater explains the counts, against the taste alone.
++    let evidence = ALPHAS.map(|alpha| {
++        let mut log = REPEATER.ln();
++        for (counts, chances) in counts.iter().zip(chances.iter()) {
++            log += ln_gamma(alpha) - ln_gamma(alpha + games);
++            for (&count, &chance) in counts.iter().zip(chances).filter(|(count, _)| **count > 0.0) {
++                log += ln_gamma(alpha * chance + count) - ln_gamma(alpha * chance) - count * chance.ln();
++            }
++        }
++        log
++    });
++    let taste_only = (1.0 - REPEATER * ALPHAS.len() as f64).ln();
++    let top = evidence.iter().fold(taste_only, |top, e| top.max(*e));
++    let sum = (taste_only - top).exp() + evidence.iter().map(|e| (e - top).exp()).sum::<f64>();
++    // The next place is a new one with this chance, and each remembered
++    // game adds `per_count` to its places.
++    let mut new = (taste_only - top).exp() / sum;
++    let mut per_count = 0.0;
++    for (alpha, e) in ALPHAS.iter().zip(evidence) {
++        let share = (e - top).exp() / sum;
++        new += share * alpha / (alpha + games);
++        per_count += share / (alpha + games);
++    }
++    for (counts, chances) in counts.iter().zip(chances.iter_mut()) {
++        for (count, chance) in counts.iter().zip(chances) {
++            *chance = new * *chance + per_count * count;
++        }
++    }
++    1.0 - (taste_only - top).exp() / sum
++}
++
++/// The logarithm of the gamma function, for `x > 0`.
++fn ln_gamma(mut x: f64) -> f64 {
++    // Stirling's series is exact enough from 8 up.
++    let mut shift = 0.0;
++    while x < 8.0 {
++        shift += x.ln();
++        x += 1.0;
++    }
++    let y = 1.0 / (x * x);
++    (x - 0.5) * x.ln() - x + 0.5 * (2.0 * PI).ln() + (1.0 / 12.0 - y * (1.0 / 360.0 - y / 1260.0)) / x - shift
++}
+diff --git a/src/learner.rs b/src/learner.rs
+index 7dcadd3..daa9209 100644
+--- a/src/learner.rs
++++ b/src/learner.rs
+@@ -2,8 +2,9 @@
+ //! shoot and to place its ships.
+ 
+ use crate::engine::{Cell, Fleet, Outcome};
++use crate::habits::placement_weights;
+ use crate::memory::Memory;
+-use crate::strategy::{by_name, Shooter, DEFAULT};
++use crate::strategy::{by_name, Density, Shooter, DEFAULT};
+ use rand::RngCore;
+ 
+ /// What the bot does with its memory.
+@@ -21,8 +22,9 @@ pub struct LearnConfig {
+ impl LearnConfig {
+     /// A bot that records but does not use what it recorded.
+     pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, keep: 1.0 };
+-    /// The settings the bot plays with.
+-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, keep: 1.0 };
++    /// The settings the bot plays with. It forgets 2% per game: after a change
++    /// of habits the old layouts then lose their say sooner.
++    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, keep: 0.98 };
+ }
+ 
+ pub struct Learner {
+@@ -37,6 +39,11 @@ impl Learner {
+ 
+     /// The shooter for the next game against this opponent.
+     pub fn shooter(&self, seed: u64) -> Box<dyn Shooter> {
++        if self.config.use_layouts {
++            if let Some(weights) = placement_weights(&self.memory) {
++                return Box::new(Density::with_weights(weights));
++            }
++        }
+         by_name(DEFAULT, seed).expect("the default strategy exists")
+     }
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+index 6053491..4a7055b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,6 +6,7 @@
+ //! - [`arena`] lets strategies shoot at hidden fleets.
+ //! - [`bot`] plays one side of a full game.
+ //! - [`memory`] remembers an opponent between games.
++//! - [`habits`] turns that memory into a weight for each place of a ship.
+ //! - [`learner`] is the bot that uses its memory.
+ //! - [`opponent`] holds simulated opponents with habits.
+ //! - [`learnbench`] measures what the memory is worth.
+@@ -18,6 +19,7 @@ pub mod bench;
+ pub mod bot;
+ pub mod cli;
+ pub mod engine;
++pub mod habits;
+ pub mod learnbench;
+ pub mod learner;
+ pub mod memory;
+diff --git a/src/strategy/density.rs b/src/strategy/density.rs
+index a207811..e0f0b5c 100644
+--- a/src/strategy/density.rs
++++ b/src/strategy/density.rs
+@@ -19,11 +19,27 @@ const HIT_WEIGHT: f64 = 6.0;
+ pub struct Density {
+     /// Every placement on the empty board, by ship, in `FLEET` order.
+     placements: [Vec<u128>; 5],
++    /// How likely each placement is before the first shot, against the
++    /// average place of the ship. `None` counts them all the same.
++    weights: Option<[Vec<f64>; 5]>,
+ }
+ 
+ impl Density {
+     pub fn new() -> Density {
+-        Density { placements: FLEET.map(|kind| placements(SIZE, SIZE, kind.len())) }
++        Density { placements: FLEET.map(|kind| placements(SIZE, SIZE, kind.len())), weights: None }
++    }
++
++    /// Each placement of a ship afloat counts with its weight. `weights` has
++    /// one list per ship in `FLEET` order, and each list has the order of
++    /// `placements(SIZE, SIZE, ship.len())`. A weight must be finite and not
++    /// negative. All weights 1 is the same as `new`.
++    pub fn with_weights(weights: [Vec<f64>; 5]) -> Density {
++        let plain = Density::new();
++        for (list, masks) in weights.iter().zip(&plain.placements) {
++            assert_eq!(list.len(), masks.len(), "one weight per placement");
++            assert!(list.iter().all(|w| w.is_finite() && *w >= 0.0), "a weight is negative or not finite");
++        }
++        Density { weights: Some(weights), ..plain }
+     }
+ 
+     /// For each sunk ship, the placements that fit its "sunk" answer.
+@@ -94,11 +110,11 @@ impl Density {
+         let hits = knowledge.hit_mask();
+         let mut scores = [0.0; CELLS];
+         for kind in knowledge.afloat() {
+-            for &mask in &self.placements[kind.index()] {
++            for (p, &mask) in self.placements[kind.index()].iter().enumerate() {
+                 if mask & knowledge.miss_mask() != 0 {
+                     continue;
+                 }
+-                let mut weight = 1.0;
++                let mut weight = self.weights.as_ref().map_or(1.0, |w| w[kind.index()][p]);
+                 for_each_bit(mask & hits, |i| weight *= HIT_WEIGHT * open_chance[i]);
+                 if weight > 0.0 {
+                     for_each_bit(mask & !hits, |i| scores[i] += weight);
+diff --git a/src/strategy/posterior.rs b/src/strategy/posterior.rs
+index 5e5adee..99cb265 100644
+--- a/src/strategy/posterior.rs
++++ b/src/strategy/posterior.rs
+@@ -113,7 +113,10 @@ impl Posterior {
+     }
+ 
+     fn shares(&self, knowledge: &Knowledge) -> Option<Shares> {
+-        let position = Position::new(knowledge);
++        let mut position = Position::new(knowledge);
++        if let Some(weights) = &self.weights {
++            position.drop_weightless(weights);
++        }
+         let mut count = Count {
+             tables: position.tables,
+             weights: self.weights.as_ref(),
+@@ -124,7 +127,10 @@ impl Posterior {
+         let nothing_placed = Cover { weight: 1.0, ..Cover::default() };
+         count.find_covers(&position, position.hits, Ships::ALL, &position.options, nothing_placed, &mut covers);
+         let exact = covers.iter().map(|c| c.steps).sum::<f64>() <= self.exact_steps
+-            || !count.draw(&position, &covers, self.samples);
++            || !(count.draw(&position, &covers, self.samples)
++                // Weights packed into a small area make most draws overlap,
++                // although a full count is still long.
++                || self.weights.is_some() && count.draw_in_order(&position, &covers, self.samples));
+         if exact {
+             for cover in &covers {
+                 let total = count.free_ships(cover.left, &cover.options(&position), cover.weight);
+@@ -205,6 +211,16 @@ impl Bits {
+         }
+     }
+ 
++    fn filter(&self, keep: impl Fn(usize) -> bool) -> Bits {
++        let mut kept = Bits::default();
++        self.for_each(|p| {
++            if keep(p) {
++                kept.insert(p);
++            }
++        });
++        kept
++    }
++
+     fn iter(self) -> impl Iterator<Item = usize> {
+         self.0.into_iter().enumerate().flat_map(|(i, mut word)| {
+             std::iter::from_fn(move || {
+@@ -321,6 +337,13 @@ impl Position {
+         let seed = words.fold(0, |seed, word| Draws(seed ^ word).next());
+         Position { tables, hits, options, afloat, seed }
+     }
++
++    /// Takes out the placements of weight 0. No layout with one of them counts.
++    fn drop_weightless(&mut self, weights: &Weights) {
++        for (bits, weights) in self.options.iter_mut().zip(weights) {
++            *bits = bits.filter(|p| weights[p] > 0.0);
++        }
++    }
+ }
+ 
+ /// What to do next while ships are put on the open hits.
+@@ -584,23 +607,7 @@ impl Count<'_> {
+                 used |= mask;
+             }
+             kept += 1;
+-            // Spread the layout over the places each ship could take while
+-            // the others stay. The ship must still cover the same hits. Sunk
+-            // ships lie on hits only, so they do not matter to an open cell.
+-            for ship in position.afloat.iter() {
+-                let mut bits = position.options[ship];
+-                for other in (0..5).filter(|&o| o != ship) {
+-                    bits = bits.and(&tables.apart[other][at[other] as usize][ship]);
+-                }
+-                for_each_bit(tables.masks[ship][at[ship] as usize] & position.hits, |c| {
+-                    bits = bits.and(&tables.through[ship][c]);
+-                });
+-                let share = 1.0 / self.mass(ship, &bits);
+-                match self.weights {
+-                    None => bits.for_each(|p| sums[ship][p] += share),
+-                    Some(w) => bits.for_each(|p| sums[ship][p] += share * w[ship][p]),
+-                }
+-            }
++            self.spread(position, &at, 1.0, &mut sums);
+         }
+         // Scale the draws to the weight of the layouts they stand for, so
+         // that they add up with the covers that were counted in full.
+@@ -613,6 +620,95 @@ impl Count<'_> {
+         }
+         true
+     }
++
++    /// Spreads a drawn layout that counts `scale` over the places each ship
++    /// could take while the others stay. The ship must still cover the same
++    /// hits. Sunk ships lie on hits only, so they do not matter to an open cell.
++    fn spread(&self, position: &Position, at: &[u8; 5], scale: f64, sums: &mut [[f64; Bits::SIZE]; 5]) {
++        let tables = self.tables;
++        for ship in position.afloat.iter() {
++            let mut bits = position.options[ship];
++            for other in (0..5).filter(|&o| o != ship) {
++                bits = bits.and(&tables.apart[other][at[other] as usize][ship]);
++            }
++            for_each_bit(tables.masks[ship][at[ship] as usize] & position.hits, |c| {
++                bits = bits.and(&tables.through[ship][c]);
++            });
++            let share = scale / self.mass(ship, &bits);
++            match self.weights {
++                None => bits.for_each(|p| sums[ship][p] += share),
++                Some(w) => bits.for_each(|p| sums[ship][p] += share * w[ship][p]),
++            }
++        }
++    }
++
++    /// Like `draw`, for positions where nearly every draw of `draw` overlaps.
++    /// Each ship is drawn from the places that the ships before it leave
++    /// open. That favours some layouts, so each draw counts with a factor
++    /// that corrects it. It takes `samples` tries, whatever the weights are.
++    /// Returns false, and adds nothing, when no try gives a layout.
++    fn draw_in_order(&mut self, position: &Position, covers: &[Cover], samples: usize) -> bool {
++        let tables = self.tables;
++        // The ships left over by a cover touch no hit.
++        let mut clear = position.options;
++        for (ship, bits) in clear.iter_mut().enumerate() {
++            *bits = bits.filter(|p| tables.masks[ship][p] & position.hits == 0);
++        }
++        let full: [f64; 5] = std::array::from_fn(|ship| self.mass(ship, &clear[ship]));
++        let mut mass = 0.0;
++        let cover_sums: Vec<f64> = covers
++            .iter()
++            .map(|c| {
++                mass += c.left.iter().map(|s| full[s]).product::<f64>() * c.weight;
++                mass
++            })
++            .collect();
++        if mass <= 0.0 {
++            return false;
++        }
++        let mut draws = Draws(position.seed);
++        let mut sums = [[0.0; Bits::SIZE]; 5];
++        let mut total = 0.0;
++        'draw: for _ in 0..samples {
++            let u = draws.unit() * mass;
++            let cover = &covers[cover_sums.partition_point(|&s| s <= u).min(covers.len() - 1)];
++            let mut at = cover.at;
++            let mut options = clear;
++            for ship in (0..5).filter(|&s| !cover.left.contains(s)) {
++                options = put(tables, 0, &options, ship, at[ship] as usize).1;
++            }
++            let mut factor = 1.0;
++            for ship in cover.left.iter() {
++                let left = self.mass(ship, &options[ship]);
++                let mut u = draws.unit() * left;
++                let mut pick = None;
++                for p in options[ship].iter() {
++                    pick = Some(p);
++                    u -= self.weight(ship, p);
++                    if u < 0.0 {
++                        break;
++                    }
++                }
++                let Some(p) = pick else { continue 'draw };
++                factor *= left / full[ship];
++                at[ship] = p as u8;
++                options = put(tables, 0, &options, ship, p).1;
++            }
++            total += factor;
++            self.spread(position, &at, factor, &mut sums);
++        }
++        if total <= 0.0 {
++            return false;
++        }
++        let per_draw = mass / samples as f64;
++        self.total += per_draw * total;
++        for (all, drawn) in self.sums.iter_mut().zip(&sums) {
++            for (all, drawn) in all.iter_mut().zip(drawn) {
++                *all += per_draw * drawn;
++            }
++        }
++        true
++    }
+ }
+ 
+ /// A small random number generator (SplitMix64).
+@@ -669,4 +765,77 @@ mod tests {
+             }
+         }
+     }
++
++    /// Weights that sit almost only in the 5 x 5 corner at A1.
++    fn packed(rest: f64) -> Weights {
++        let corner = (0..5).fold(0u128, |mask, row| mask | 0b11111 << (row * SIZE));
++        tables().masks.each_ref().map(|masks| masks.iter().map(|m| if m & !corner == 0 { 1.0 } else { rest }).collect())
++    }
++
++    #[test]
++    fn drawing_in_order_agrees_with_the_full_count() {
++        use Outcome::{Hit, Miss, Sunk};
++        // With two ships sunk, three ships share the corner.
++        let history = [
++            ("I9", Hit), ("J9", Sunk(ShipKind::Destroyer)), ("H7", Hit), ("I7", Hit), ("J7", Sunk(ShipKind::Cruiser)),
++            ("C2", Miss),
++        ];
++        for history in [&history[..], &[&history[..], &[("B4", Hit)]].concat()] {
++            let position = knowledge(history);
++            let mut weights = packed(1e-3);
++            // The two sunk ships lie outside the corner.
++            for list in &mut weights[2..] {
++                list.iter_mut().for_each(|w| *w = w.max(0.5));
++            }
++            let full = Posterior { weights: Some(weights.clone()), exact_steps: f64::INFINITY, ..Posterior::new() };
++            let expected = full.chances(&position).unwrap();
++
++            let place = Position::new(&position);
++            let mut count = Count { tables: place.tables, weights: Some(&weights), sums: [[0.0; Bits::SIZE]; 5], total: 0.0 };
++            let mut covers = Vec::new();
++            let start = Cover { weight: 1.0, ..Cover::default() };
++            count.find_covers(&place, place.hits, Ships::ALL, &place.options, start, &mut covers);
++            assert!(count.draw_in_order(&place, &covers, 40_000));
++            let mut cells = [0.0; CELLS];
++            for (sums, masks) in count.sums.iter().zip(&place.tables.masks) {
++                for (&sum, &mask) in sums.iter().zip(masks) {
++                    for_each_bit(mask, |cell| cells[cell] += sum / count.total);
++                }
++            }
++            for cell in position.open_cells() {
++                let (a, b) = (expected[cell.index()], cells[cell.index()]);
++                assert!((a - b).abs() < 0.015, "{cell}: {a} against {b}");
++            }
++        }
++    }
++
++    #[test]
++    fn zero_and_packed_weights_are_quick_on_an_empty_board() {
++        // Most draws overlap in the small corner. That must not start a full
++        // count of the empty board, which is far too long.
++        let mut one_place = packed(0.0);
++        for list in &mut one_place {
++            let last = list.iter().rposition(|w| *w > 0.0).unwrap();
++            list.iter_mut().enumerate().for_each(|(i, w)| *w = f64::from(u8::from(i == last)));
++        }
++        let half = tables().masks.each_ref().map(|m| (0..m.len()).map(|i| (i % 2) as f64).collect());
++        let none = tables().masks.each_ref().map(|m| vec![0.0; m.len()]);
++        let limit = if cfg!(debug_assertions) { 3000 } else { 100 };
++        for (name, weights) in [
++            ("packed, the rest 0", packed(0.0)),
++            ("packed, the rest 1e-3", packed(1e-3)),
++            ("packed, the rest 1e-9", packed(1e-9)),
++            ("one place per ship", one_place),
++            ("every second place 0", half),
++            ("all 0", none),
++        ] {
++            let mut shooter = Posterior::with_weights(weights);
++            let start = std::time::Instant::now();
++            let cell = shooter.next_shot(&Knowledge::new());
++            let time = start.elapsed();
++            println!("{name}: {cell} after {time:?}");
++            assert!(time.as_millis() < limit, "{name}: {time:?}");
++            assert!(!name.starts_with("packed") || cell.row() < 5 && cell.col() < 5, "{name}: {cell}");
++        }
++    }
+ }
+diff --git a/tests/habits.rs b/tests/habits.rs
+new file mode 100644
+index 0000000..c8784b5
+--- /dev/null
++++ b/tests/habits.rs
+@@ -0,0 +1,180 @@
++//! Acceptance tests for shooting with a memory of the opponent's layouts.
++
++use battleship::arena::{play_solo, play_solo_traced};
++use battleship::engine::{Cell, Fleet, FLEET, SIZE};
++use battleship::habits::placement_weights;
++use battleship::learner::{LearnConfig, Learner};
++use battleship::memory::Memory;
++use battleship::opponent::{Opponent, KINDS};
++use battleship::strategy::{by_name, Density, Posterior, DEFAULT};
++use rand::rngs::StdRng;
++use rand::SeedableRng;
++use std::time::{Duration, Instant};
++
++/// A memory of `games` games against this opponent.
++fn memory_of(kind: &str, personality: u64, games: usize) -> Memory {
++    let opponent = Opponent::new(kind, personality).unwrap();
++    let mut rng = StdRng::seed_from_u64(personality);
++    let mut memory = Memory::new();
++    for game in 0..games {
++        memory.record_layout(&opponent.place(game, &mut rng));
++    }
++    memory
++}
++
++fn fleets(n: u64) -> impl Iterator<Item = Fleet> {
++    (0..n).map(|seed| Fleet::random(&mut StdRng::seed_from_u64(1000 + seed)))
++}
++
++#[test]
++fn the_learner_is_legal_against_every_opponent() {
++    for kind in KINDS {
++        for personality in 0..3 {
++            let opponent = Opponent::new(kind.name, personality).unwrap();
++            let mut learner = Learner::new(Memory::new(), LearnConfig::ON);
++            let mut rng = StdRng::seed_from_u64(personality);
++            for game in 0..40 {
++                let fleet = opponent.place(game, &mut rng);
++                let record = play_solo(learner.shooter(game as u64).as_mut(), fleet.clone());
++                assert_eq!(record.illegal, 0, "{} game {game}", kind.name);
++                learner.observe(&fleet, &[]);
++            }
++        }
++    }
++}
++
++#[test]
++fn both_weighted_shooters_are_legal_when_the_habit_is_wrong() {
++    // Learned from one opponent, used against uniform layouts.
++    for kind in ["edges", "favourites"] {
++        let weights = placement_weights(&memory_of(kind, 1, 50)).expect("a clear habit");
++        for fleet in fleets(20) {
++            assert_eq!(play_solo(&mut Density::with_weights(weights.clone()), fleet).illegal, 0);
++        }
++        for fleet in fleets(2) {
++            assert_eq!(play_solo(&mut Posterior::with_weights(weights.clone()), fleet).illegal, 0);
++        }
++    }
++}
++
++#[test]
++fn without_games_or_when_switched_off_the_bot_shoots_as_before() {
++    assert!(placement_weights(&Memory::new()).is_none());
++    let full = memory_of("favourites", 1, 30);
++    let off = LearnConfig { use_layouts: false, ..LearnConfig::ON };
++    for fleet in fleets(50) {
++        let plain = play_solo_traced(by_name(DEFAULT, 1).unwrap().as_mut(), fleet.clone()).1;
++        for learner in [Learner::new(Memory::new(), LearnConfig::ON), Learner::new(full.clone(), off)] {
++            assert_eq!(play_solo_traced(learner.shooter(1).as_mut(), fleet.clone()).1, plain);
++        }
++        // Equal weights are no weights.
++        let ones = FLEET.map(|kind| vec![1.0; 2 * SIZE * (SIZE + 1 - kind.len())]);
++        assert_eq!(play_solo_traced(&mut Density::with_weights(ones), fleet).1, plain);
++    }
++}
++
++#[test]
++fn a_layout_seen_many_times_is_found_fast() {
++    let (mut plain, mut learned) = (0, 0);
++    for fleet in fleets(50) {
++        let mut memory = Memory::new();
++        (0..10).for_each(|_| memory.record_layout(&fleet));
++        let shooter = |memory| Learner::new(memory, LearnConfig::ON).shooter(1);
++        plain += play_solo(shooter(Memory::new()).as_mut(), fleet.clone()).shots;
++        learned += play_solo(shooter(memory).as_mut(), fleet).shots;
++    }
++    // The fleet has 17 cells, so 17 shots is the least.
++    assert!(learned <= 50 * 20, "{learned}");
++    assert!(plain >= 50 * 38, "{plain}");
++}
++
++#[test]
++fn a_habit_is_seen_and_no_habit_is_not_made_up() {
++    let shows_habit = |kind: &str, games| (0..40).filter(|&p| placement_weights(&memory_of(kind, p, games)).is_some()).count();
++    for games in [20, 50] {
++        assert!(shows_habit("none", games) <= 4, "{games} games: {}", shows_habit("none", games));
++    }
++    // One game may start a guess, but only a weak one. The highest weight is
++    // the spot of the ship in that game. A sure favourite gets about 50.
++    for personality in 0..40 {
++        for list in placement_weights(&memory_of("none", personality, 1)).into_iter().flatten() {
++            let most = list.iter().fold(0.0f64, |m, w| m.max(*w));
++            let least = list.iter().fold(f64::MAX, |m, w| m.min(*w));
++            assert!(least > 0.4 && most < 8.0, "{least} to {most}");
++        }
++    }
++    assert_eq!(shows_habit("favourites", 8), 40);
++    for kind in ["edges", "centre", "corner"] {
++        assert!(shows_habit(kind, 50) >= 30, "{kind}: {}", shows_habit(kind, 50));
++    }
++}
++
++#[test]
++fn the_weights_lean_to_where_the_ships_were() {
++    // The mean weight of the places on the border, and of those in the inner 6x6.
++    let means = |kind: &str| {
++        let weights = placement_weights(&memory_of(kind, 2, 200)).expect("a clear habit");
++        let (mut border, mut inner) = (Vec::new(), Vec::new());
++        for (list, ship) in weights.iter().zip(FLEET) {
++            let masks = battleship::engine::layout::placements(SIZE, SIZE, ship.len());
++            for (weight, mask) in list.iter().zip(masks) {
++                assert!(weight.is_finite() && *weight > 0.0);
++                let within = |low: usize, high: usize| {
++                    Cell::all().filter(|c| mask & c.bit() != 0).all(|c| (low..high).contains(&c.row()) && (low..high).contains(&c.col()))
++                };
++                if within(2, 8) {
++                    inner.push(*weight);
++                } else if !within(1, 9) {
++                    border.push(*weight);
++                }
++            }
++        }
++        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
++        (mean(&border), mean(&inner))
++    };
++    let (border, inner) = means("edges");
++    assert!(border > 1.3 * inner, "{border} {inner}");
++    let (border, inner) = means("centre");
++    assert!(inner > 1.3 * border, "{border} {inner}");
++}
++
++/// Speed of the learner, one thread: `cargo test --release --test habits -- --ignored --nocapture`.
++/// Reading the memory happens once, before the first shot of a game.
++#[test]
++#[ignore = "a measurement; run it alone on an idle machine"]
++fn speed_of_the_learner() {
++    let mut phases: [Vec<Duration>; 3] = Default::default();
++    let mut reading = Vec::new();
++    let mut weighted = 0;
++    for kind in KINDS {
++        for personality in 0..20 {
++            let opponent = Opponent::new(kind.name, personality).unwrap();
++            let mut rng = StdRng::seed_from_u64(personality);
++            let mut learner = Learner::new(Memory::new(), LearnConfig::ON);
++            for game in 0..50 {
++                let fleet = opponent.place(game, &mut rng);
++                let has_weights = placement_weights(&learner.memory).is_some();
++                let start = Instant::now();
++                let mut shooter = learner.shooter(1);
++                reading.push(start.elapsed());
++                let record = play_solo(shooter.as_mut(), fleet.clone());
++                assert_eq!(record.illegal, 0);
++                learner.observe(&fleet, &[]);
++                if has_weights {
++                    weighted += 1;
++                    for (i, time) in record.move_times.into_iter().enumerate() {
++                        phases[if i < 15 { 0 } else if i < 40 { 1 } else { 2 }].push(time);
++                    }
++                }
++            }
++        }
++    }
++    println!("{weighted} games with weights");
++    let [early, middle, late] = phases;
++    for (name, mut times) in [("reading the memory", reading), ("shots 1-15", early), ("shots 16-40", middle), ("shots 41+", late)] {
++        times.sort();
++        let (p95, max) = (times[times.len() * 95 / 100], times[times.len() - 1]);
++        println!("{name:<20} n {:>7}  p95 {p95:>10.1?}  max {max:>10.1?}", times.len());
++        assert!(p95 < Duration::from_millis(100), "{name}");
++    }
++}

@@ -98,6 +98,11 @@ fn strategy_code_does_not_touch_the_hidden_side() {
             files += 1;
         }
     }
+    // The module that turns a memory into weights decides shots too.
+    let habits = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/habits.rs")).unwrap();
+    for word in banned {
+        assert!(!habits.contains(word), "src/habits.rs mentions {word}");
+    }
     assert!(files >= 4);
 }
 

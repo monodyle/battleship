@@ -33,7 +33,7 @@ Commands:
   learn     Series of games against opponents with habits: what the memory is worth
             --series N (default 200)  --games N per series (default 50)  --set A|B
             --opponents a,b,c (default all)  --threads N
-            --keep X (share of old counts kept per game, default 1)
+            --keep X (share of old counts kept per game, default 0.98)
             --no-layouts / --no-shots (switch one use of the memory off)
   opponents   List the simulated opponents
   strategies  List the strategies

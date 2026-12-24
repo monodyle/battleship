@@ -113,7 +113,10 @@ impl Posterior {
     }
 
     fn shares(&self, knowledge: &Knowledge) -> Option<Shares> {
-        let position = Position::new(knowledge);
+        let mut position = Position::new(knowledge);
+        if let Some(weights) = &self.weights {
+            position.drop_weightless(weights);
+        }
         let mut count = Count {
             tables: position.tables,
             weights: self.weights.as_ref(),
@@ -124,7 +127,10 @@ impl Posterior {
         let nothing_placed = Cover { weight: 1.0, ..Cover::default() };
         count.find_covers(&position, position.hits, Ships::ALL, &position.options, nothing_placed, &mut covers);
         let exact = covers.iter().map(|c| c.steps).sum::<f64>() <= self.exact_steps
-            || !count.draw(&position, &covers, self.samples);
+            || !(count.draw(&position, &covers, self.samples)
+                // Weights packed into a small area make most draws overlap,
+                // although a full count is still long.
+                || self.weights.is_some() && count.draw_in_order(&position, &covers, self.samples));
         if exact {
             for cover in &covers {
                 let total = count.free_ships(cover.left, &cover.options(&position), cover.weight);
@@ -203,6 +209,16 @@ impl Bits {
                 word &= word - 1;
             }
         }
+    }
+
+    fn filter(&self, keep: impl Fn(usize) -> bool) -> Bits {
+        let mut kept = Bits::default();
+        self.for_each(|p| {
+            if keep(p) {
+                kept.insert(p);
+            }
+        });
+        kept
     }
 
     fn iter(self) -> impl Iterator<Item = usize> {
@@ -320,6 +336,13 @@ impl Position {
         let words = options.iter().flat_map(|bits| bits.0).chain([hits as u64, (hits >> 64) as u64]);
         let seed = words.fold(0, |seed, word| Draws(seed ^ word).next());
         Position { tables, hits, options, afloat, seed }
+    }
+
+    /// Takes out the placements of weight 0. No layout with one of them counts.
+    fn drop_weightless(&mut self, weights: &Weights) {
+        for (bits, weights) in self.options.iter_mut().zip(weights) {
+            *bits = bits.filter(|p| weights[p] > 0.0);
+        }
     }
 }
 
@@ -584,28 +607,101 @@ impl Count<'_> {
                 used |= mask;
             }
             kept += 1;
-            // Spread the layout over the places each ship could take while
-            // the others stay. The ship must still cover the same hits. Sunk
-            // ships lie on hits only, so they do not matter to an open cell.
-            for ship in position.afloat.iter() {
-                let mut bits = position.options[ship];
-                for other in (0..5).filter(|&o| o != ship) {
-                    bits = bits.and(&tables.apart[other][at[other] as usize][ship]);
-                }
-                for_each_bit(tables.masks[ship][at[ship] as usize] & position.hits, |c| {
-                    bits = bits.and(&tables.through[ship][c]);
-                });
-                let share = 1.0 / self.mass(ship, &bits);
-                match self.weights {
-                    None => bits.for_each(|p| sums[ship][p] += share),
-                    Some(w) => bits.for_each(|p| sums[ship][p] += share * w[ship][p]),
-                }
-            }
+            self.spread(position, &at, 1.0, &mut sums);
         }
         // Scale the draws to the weight of the layouts they stand for, so
         // that they add up with the covers that were counted in full.
         let per_draw = mass / tries as f64;
         self.total += per_draw * kept as f64;
+        for (all, drawn) in self.sums.iter_mut().zip(&sums) {
+            for (all, drawn) in all.iter_mut().zip(drawn) {
+                *all += per_draw * drawn;
+            }
+        }
+        true
+    }
+
+    /// Spreads a drawn layout that counts `scale` over the places each ship
+    /// could take while the others stay. The ship must still cover the same
+    /// hits. Sunk ships lie on hits only, so they do not matter to an open cell.
+    fn spread(&self, position: &Position, at: &[u8; 5], scale: f64, sums: &mut [[f64; Bits::SIZE]; 5]) {
+        let tables = self.tables;
+        for ship in position.afloat.iter() {
+            let mut bits = position.options[ship];
+            for other in (0..5).filter(|&o| o != ship) {
+                bits = bits.and(&tables.apart[other][at[other] as usize][ship]);
+            }
+            for_each_bit(tables.masks[ship][at[ship] as usize] & position.hits, |c| {
+                bits = bits.and(&tables.through[ship][c]);
+            });
+            let share = scale / self.mass(ship, &bits);
+            match self.weights {
+                None => bits.for_each(|p| sums[ship][p] += share),
+                Some(w) => bits.for_each(|p| sums[ship][p] += share * w[ship][p]),
+            }
+        }
+    }
+
+    /// Like `draw`, for positions where nearly every draw of `draw` overlaps.
+    /// Each ship is drawn from the places that the ships before it leave
+    /// open. That favours some layouts, so each draw counts with a factor
+    /// that corrects it. It takes `samples` tries, whatever the weights are.
+    /// Returns false, and adds nothing, when no try gives a layout.
+    fn draw_in_order(&mut self, position: &Position, covers: &[Cover], samples: usize) -> bool {
+        let tables = self.tables;
+        // The ships left over by a cover touch no hit.
+        let mut clear = position.options;
+        for (ship, bits) in clear.iter_mut().enumerate() {
+            *bits = bits.filter(|p| tables.masks[ship][p] & position.hits == 0);
+        }
+        let full: [f64; 5] = std::array::from_fn(|ship| self.mass(ship, &clear[ship]));
+        let mut mass = 0.0;
+        let cover_sums: Vec<f64> = covers
+            .iter()
+            .map(|c| {
+                mass += c.left.iter().map(|s| full[s]).product::<f64>() * c.weight;
+                mass
+            })
+            .collect();
+        if mass <= 0.0 {
+            return false;
+        }
+        let mut draws = Draws(position.seed);
+        let mut sums = [[0.0; Bits::SIZE]; 5];
+        let mut total = 0.0;
+        'draw: for _ in 0..samples {
+            let u = draws.unit() * mass;
+            let cover = &covers[cover_sums.partition_point(|&s| s <= u).min(covers.len() - 1)];
+            let mut at = cover.at;
+            let mut options = clear;
+            for ship in (0..5).filter(|&s| !cover.left.contains(s)) {
+                options = put(tables, 0, &options, ship, at[ship] as usize).1;
+            }
+            let mut factor = 1.0;
+            for ship in cover.left.iter() {
+                let left = self.mass(ship, &options[ship]);
+                let mut u = draws.unit() * left;
+                let mut pick = None;
+                for p in options[ship].iter() {
+                    pick = Some(p);
+                    u -= self.weight(ship, p);
+                    if u < 0.0 {
+                        break;
+                    }
+                }
+                let Some(p) = pick else { continue 'draw };
+                factor *= left / full[ship];
+                at[ship] = p as u8;
+                options = put(tables, 0, &options, ship, p).1;
+            }
+            total += factor;
+            self.spread(position, &at, factor, &mut sums);
+        }
+        if total <= 0.0 {
+            return false;
+        }
+        let per_draw = mass / samples as f64;
+        self.total += per_draw * total;
         for (all, drawn) in self.sums.iter_mut().zip(&sums) {
             for (all, drawn) in all.iter_mut().zip(drawn) {
                 *all += per_draw * drawn;
@@ -667,6 +763,79 @@ mod tests {
                     assert!((a - b).abs() < 0.015, "{a} against {b}");
                 }
             }
+        }
+    }
+
+    /// Weights that sit almost only in the 5 x 5 corner at A1.
+    fn packed(rest: f64) -> Weights {
+        let corner = (0..5).fold(0u128, |mask, row| mask | 0b11111 << (row * SIZE));
+        tables().masks.each_ref().map(|masks| masks.iter().map(|m| if m & !corner == 0 { 1.0 } else { rest }).collect())
+    }
+
+    #[test]
+    fn drawing_in_order_agrees_with_the_full_count() {
+        use Outcome::{Hit, Miss, Sunk};
+        // With two ships sunk, three ships share the corner.
+        let history = [
+            ("I9", Hit), ("J9", Sunk(ShipKind::Destroyer)), ("H7", Hit), ("I7", Hit), ("J7", Sunk(ShipKind::Cruiser)),
+            ("C2", Miss),
+        ];
+        for history in [&history[..], &[&history[..], &[("B4", Hit)]].concat()] {
+            let position = knowledge(history);
+            let mut weights = packed(1e-3);
+            // The two sunk ships lie outside the corner.
+            for list in &mut weights[2..] {
+                list.iter_mut().for_each(|w| *w = w.max(0.5));
+            }
+            let full = Posterior { weights: Some(weights.clone()), exact_steps: f64::INFINITY, ..Posterior::new() };
+            let expected = full.chances(&position).unwrap();
+
+            let place = Position::new(&position);
+            let mut count = Count { tables: place.tables, weights: Some(&weights), sums: [[0.0; Bits::SIZE]; 5], total: 0.0 };
+            let mut covers = Vec::new();
+            let start = Cover { weight: 1.0, ..Cover::default() };
+            count.find_covers(&place, place.hits, Ships::ALL, &place.options, start, &mut covers);
+            assert!(count.draw_in_order(&place, &covers, 40_000));
+            let mut cells = [0.0; CELLS];
+            for (sums, masks) in count.sums.iter().zip(&place.tables.masks) {
+                for (&sum, &mask) in sums.iter().zip(masks) {
+                    for_each_bit(mask, |cell| cells[cell] += sum / count.total);
+                }
+            }
+            for cell in position.open_cells() {
+                let (a, b) = (expected[cell.index()], cells[cell.index()]);
+                assert!((a - b).abs() < 0.015, "{cell}: {a} against {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn zero_and_packed_weights_are_quick_on_an_empty_board() {
+        // Most draws overlap in the small corner. That must not start a full
+        // count of the empty board, which is far too long.
+        let mut one_place = packed(0.0);
+        for list in &mut one_place {
+            let last = list.iter().rposition(|w| *w > 0.0).unwrap();
+            list.iter_mut().enumerate().for_each(|(i, w)| *w = f64::from(u8::from(i == last)));
+        }
+        let half = tables().masks.each_ref().map(|m| (0..m.len()).map(|i| (i % 2) as f64).collect());
+        let none = tables().masks.each_ref().map(|m| vec![0.0; m.len()]);
+        let limit = if cfg!(debug_assertions) { 3000 } else { 100 };
+        for (name, weights) in [
+            ("packed, the rest 0", packed(0.0)),
+            ("packed, the rest 1e-3", packed(1e-3)),
+            ("packed, the rest 1e-9", packed(1e-9)),
+            ("one place per ship", one_place),
+            ("every second place 0", half),
+            ("all 0", none),
+        ] {
+            let mut shooter = Posterior::with_weights(weights);
+            let start = std::time::Instant::now();
+            let cell = shooter.next_shot(&Knowledge::new());
+            let time = start.elapsed();
+            println!("{name}: {cell} after {time:?}");
+            assert!(time.as_millis() < limit, "{name}: {time:?}");
+            assert!(!name.starts_with("packed") || cell.row() < 5 && cell.col() < 5, "{name}: {cell}");
         }
     }
 }

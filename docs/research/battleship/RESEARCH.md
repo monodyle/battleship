@@ -45,6 +45,7 @@ The user asked for a run without questions, so the orchestrator filled every fie
 - Guards: against opponents without the habit (`none` first of all) the gain is not below -0.10 shots (or -0.5 points of win rate for placement); against `switcher` the gain over the whole series is not below -0.10 shots; tests pass; no illegal shots; p95 per move under 100 ms; the plain `bench` numbers do not move.
 - Baseline (turn 8 of the project, 400 series, set A), shots of the bot without memory: `none` 44.37, `edges` 46.14, `centre` 42.50, `corner` 44.65, `favourites` 44.39, `scanner` 44.34, `density` 44.26, `switcher` 44.27. The searchers need about 55 shots against the bot; the bot wins about 81% of the games against them and 50% against `density`.
 - The benchmark is deterministic. The standard error is taken over series.
+- Current kept state (turn 003): the bot weighs the places of each ship by a map fitted to the remembered layouts (`src/habits.rs`, weighted `density`), and old games fade (`keep` 0.98).
 
 ## Roles
 
@@ -110,6 +111,9 @@ Turn 000 is the baseline of the untouched project.
 - Turn 002: shooting the cell with the highest share of the full layouts (`posterior`, exact count or 2,000 drawn layouts) needs 0.2 to 0.3 shots more than `density` (set A +0.299 +-0.104, set B +0.203 +-0.103; a variant with 500 draws over 40,000 games of set A: +0.213 +-0.052). The shares are right (checked against a brute force). In the 500-draw run, exact shares finish a found ship 0.8 shots sooner, and the hunt then takes 0.9 shots longer. Six changes of the score (ship weights, entropy of the answer) did not help. Greedy shooting on exact shares did not beat greedy shooting on the `density` counts; the cause is open. The 500-draw run, the hunting/finishing split and the probes were made with trial programs that are not in the repo, so they cannot be re-run from it.
 - Turn 002: for the last ship, the best order found by a beam search (not proven optimal) reaches the first hit after 9.25 shots against 9.34 for greedy, on 384 positions; no standard error was computed. Not worth a turn.
 - Turn 002: drawn shares break exact ties by noise. Cells within 0.005 of the best share must count as tied, or the tie rule is lost.
+- Turn 003: weights from remembered layouts save shots against placing habits, 400 series of 50 games: `edges` +0.68 / +0.64 (set A / set B), `centre` +1.31 / +1.35, `corner` +1.39 / +1.22, `favourites` (three exact layouts) +22.68 / +23.09. Against `none` the cost is -0.02 / 0.00. The weights must be gated by evidence: weights that are always trusted cost 0.3 to 0.6 shots against `none` (trial program outside the repo, 100 series; cannot be re-run).
+- Turn 003: after a change of habit the bot is about 0.9 shots worse than without memory for the first 5 games, then level to game 50 (average -0.19 / -0.18 over the 25 games after the switch). It learns the new habit later: in series of 100 games the gain in games 51 to 100 is +1.26 +-0.09 (sub-agent, 200 series, set A; the reviewer measured +1.16 / +1.21 with 400 series). Fading (`keep` 0.98) trades the loss against the gain on steady habits.
+- Turn 003: `posterior` with the same weights showed no gain over weighted `density` (60 trial series, all four differences within about one standard error) and took about 17 times as long. Trial program outside the repo; cannot be re-run.
 
 ## Final report (required deliverable)
 
@@ -122,3 +126,4 @@ On completion: self-contained HTML at `docs/research/battleship/report/index.htm
 | 000 | strength | baseline, no code change | - | `hunt-parity` 61.06 (A) / 61.16 (B) | baseline |
 | 001 | strength | `density`: count the placements of each ship afloat, weight 6 per crossed open hit | 61.06 (A) / 61.16 (B) | 44.06 (A) / 44.27 (B) | KEEP |
 | 002 | strength | `posterior`: shoot the highest share of the full layouts that fit the answers | 44.06 (A) / 44.27 (B) | 44.36 (A) / 44.48 (B) | DISCARD (code kept for the helper and the learning, not as default) |
+| 003 | learning | weights per placement from the remembered layouts, in `density`; old games fade | gain 0 | soft habits +0.6 to +1.4 shots, exact repeats +23, no habit -0.02 / 0.00 (A / B) | KEEP |

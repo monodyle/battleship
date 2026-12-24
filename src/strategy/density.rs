@@ -19,11 +19,27 @@ const HIT_WEIGHT: f64 = 6.0;
 pub struct Density {
     /// Every placement on the empty board, by ship, in `FLEET` order.
     placements: [Vec<u128>; 5],
+    /// How likely each placement is before the first shot, against the
+    /// average place of the ship. `None` counts them all the same.
+    weights: Option<[Vec<f64>; 5]>,
 }
 
 impl Density {
     pub fn new() -> Density {
-        Density { placements: FLEET.map(|kind| placements(SIZE, SIZE, kind.len())) }
+        Density { placements: FLEET.map(|kind| placements(SIZE, SIZE, kind.len())), weights: None }
+    }
+
+    /// Each placement of a ship afloat counts with its weight. `weights` has
+    /// one list per ship in `FLEET` order, and each list has the order of
+    /// `placements(SIZE, SIZE, ship.len())`. A weight must be finite and not
+    /// negative. All weights 1 is the same as `new`.
+    pub fn with_weights(weights: [Vec<f64>; 5]) -> Density {
+        let plain = Density::new();
+        for (list, masks) in weights.iter().zip(&plain.placements) {
+            assert_eq!(list.len(), masks.len(), "one weight per placement");
+            assert!(list.iter().all(|w| w.is_finite() && *w >= 0.0), "a weight is negative or not finite");
+        }
+        Density { weights: Some(weights), ..plain }
     }
 
     /// For each sunk ship, the placements that fit its "sunk" answer.
@@ -94,11 +110,11 @@ impl Density {
         let hits = knowledge.hit_mask();
         let mut scores = [0.0; CELLS];
         for kind in knowledge.afloat() {
-            for &mask in &self.placements[kind.index()] {
+            for (p, &mask) in self.placements[kind.index()].iter().enumerate() {
                 if mask & knowledge.miss_mask() != 0 {
                     continue;
                 }
-                let mut weight = 1.0;
+                let mut weight = self.weights.as_ref().map_or(1.0, |w| w[kind.index()][p]);
                 for_each_bit(mask & hits, |i| weight *= HIT_WEIGHT * open_chance[i]);
                 if weight > 0.0 {
                     for_each_bit(mask & !hits, |i| scores[i] += weight);

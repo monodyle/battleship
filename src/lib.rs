@@ -6,6 +6,7 @@
 //! - [`arena`] lets strategies shoot at hidden fleets.
 //! - [`bot`] plays one side of a full game.
 //! - [`memory`] remembers an opponent between games.
+//! - [`habits`] turns that memory into a weight for each place of a ship.
 //! - [`learner`] is the bot that uses its memory.
 //! - [`opponent`] holds simulated opponents with habits.
 //! - [`learnbench`] measures what the memory is worth.
@@ -18,6 +19,7 @@ pub mod bench;
 pub mod bot;
 pub mod cli;
 pub mod engine;
+pub mod habits;
 pub mod learnbench;
 pub mod learner;
 pub mod memory;

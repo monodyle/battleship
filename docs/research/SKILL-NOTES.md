@@ -83,3 +83,23 @@ Worked well:
 - "A clear discard with its cause is as useful as a keep" in the brief. The sub-agent did not tune until something passed. It proved the shares right against a brute force, then split the game into hunting and finishing and showed where the loss comes from.
 - "If a number surprises you, find the cause before you report it." Without the brute-force check I would have suspected a bug in the sampler and spent another turn on it.
 - "What I tried and dropped": 9 variants and 6 probes with numbers. This closes several ideas (entropy bonus, ship weights, a plan for the last ship) without a turn each.
+
+## Project turn 11 / research turn 003: memory as shooting weights (KEEP)
+
+Part used: "Turn process", the brief template, "Verdict rules", the guard metric.
+
+In the way:
+
+1. **One primary metric, one number.** The template asks for "`<metric before> -> <after>`". This turn has four opponents with a habit, and I made the mean of the four gains the primary number. The result was "+6.5 shots", which is true and misleading: one easy opponent gives +23 and the three others about +1.1. I corrected the reading in the review. Wanted: a warning in the skill that a mean over unlike cases hides the spread, and that the checkpoint must show each case.
+2. **A guard is a threshold I wrote before I knew the shape of the effect.** My guard for the habit changer was "gain over the whole series not below -0.10". It passed (-0.01). The sub-agent also reported the second half, as the brief asked: -0.19, 4 standard errors. So the guard passed and the thing it stands for ("not weaker against an opponent who changes habits") holds only on average. The skill says "any failure = discard" and has no word for a guard that passes by its letter and not by its meaning. I kept the change and wrote the limit into the findings and the roadmap. Cost: none in time. Wanted: "report the guard metric in parts, not only as a total, when the effect can change sign over time".
+3. **The brief has two verdict lines** when a turn changes the metric: one in my body and one in the common tail. I removed the second by hand. A template with one slot for "how this turn is measured" would avoid it.
+4. **"What I tried" again comes from programs outside the repo.** The same as in turn 002: the sub-agent cannot commit code, so its trial harness stays in an ignored folder and the table of variants cannot be re-run. The skill forbids committing code in the turn branch and says nothing about diagnostic code. Wanted: a place for it, such as `docs/research/<project>/progression/turn-NNN-tools/`.
+
+Wrong verdict by the skill: none in the ruling. See point 2 for the guard.
+
+Worked well:
+
+- Running a build turn on the main branch while the sub-agent worked, with the files I would touch named in the brief. The patch applied cleanly. This is the fix for point 3 of the turn 9 notes.
+- "Measure, do not assume" for the choice between two shooters. The sub-agent tested `posterior` with weights against weighted `density` and found no gain at 17 times the cost, so the simpler one stayed.
+- The brief asked for the gain "for games 26 to 50" next to the guard. Without that line the loss after a switch would not be known.
+- Sub-agent wall time: about 80 of the 90 minutes.
