@@ -3,7 +3,7 @@
 
 use super::render::{fleet_status, target_board};
 use crate::engine::{Cell, Outcome, ShipKind};
-use crate::strategy::{Knowledge, Posterior, Shooter};
+use crate::strategy::{some_layout_fits, Knowledge, Posterior, Shooter};
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,9 @@ Other commands:
   u   undo the last answer      b   show the board
   c   show the hit chance of every open cell, in percent
   n   new game                  ?   this help          q   quit
-The suggested shot is the one that sank the fleet soonest in the tests.
+The default strategy suggests the shot that sank fleets soonest in the tests.
 Now and then another cell has a slightly higher hit chance.
+Early in a game the chances are estimates and can be off by about 1 point.
 ";
 
 /// What the helper says after one line of input.
@@ -92,7 +93,11 @@ impl Session {
 
     /// False when no fleet fits the answers: one of them must be wrong.
     pub fn answers_fit(&self) -> bool {
-        self.knowledge.all_sunk() || self.chances.is_some()
+        if self.knowledge.all_sunk() {
+            some_layout_fits(&self.knowledge)
+        } else {
+            self.chances.is_some()
+        }
     }
 
     /// The chance of a hit at an open cell, from 0 to 1. `None` when no
@@ -194,6 +199,9 @@ impl Session {
                         // The cell taken back is the open shot again, so
                         // that a bare answer corrects that shot.
                         self.suggestion = Some(cell);
+                        let start = Instant::now();
+                        self.chances = self.judge.chances(&self.knowledge);
+                        self.last_think = start.elapsed();
                         Reply::Info(format!("Took back {cell}: {outcome}. What was the answer at {cell}?"))
                     }
                     None => Reply::Problem("There is nothing to undo.".to_string()),
@@ -284,6 +292,9 @@ pub fn run_loop(
             }
             Reply::Won { shots } => {
                 write!(output, "\n{}", session.board())?;
+                if !session.answers_fit() {
+                    writeln!(output, "! No fleet fits these answers, so one of them must be wrong. u takes back the last one.")?;
+                }
                 writeln!(output, "All five ships are sunk after {shots} shots. n starts a new game, q quits.")?;
             }
             Reply::Info(text) => writeln!(output, "{}", text.trim_end())?,

@@ -247,6 +247,12 @@ fn a_hit_of_an_unclear_ship_stays_a_plain_hit() {
     assert_eq!(sunk_cells(s.knowledge()), cell("E5"));
     let Reply::Info(board) = s.handle("b") else { panic!() };
     assert_eq!(board.lines().nth(5).unwrap(), "  5 . . . X # X . . . .");
+    // Two places are left for this cruiser, C5-E5 and D5-F5. D5 is in both.
+    let mut s = session();
+    for line in ["C5 h", "D5 h", "F5 h", "E5 s cruiser"] {
+        assert!(matches!(s.handle(line), Reply::Next(_)), "{line}");
+    }
+    assert_eq!(sunk_cells(s.knowledge()), cell("D5") | cell("E5"));
 }
 
 #[test]
@@ -282,8 +288,11 @@ fn the_helper_says_when_no_fleet_fits_the_answers() {
     assert!(!s.answers_fit());
     assert!(s.suggestion().is_some());
     assert!(s.hit_chance(s.suggestion().unwrap()).is_none());
-    // Taking the answer back repairs it.
+    // Taking the answer back repairs it, at once.
     s.handle("u");
+    assert!(s.answers_fit());
+    assert_eq!(s.suggestion().unwrap().to_string(), "A2");
+    assert!(s.hit_chance(s.suggestion().unwrap()).unwrap() > 0.99);
     s.handle("A2 h");
     assert!(s.answers_fit());
 
@@ -304,4 +313,43 @@ fn the_helper_never_suggests_a_cell_that_no_fleet_can_use() {
     assert_eq!(cell.to_string().chars().last(), Some('1'), "{cell}");
     assert!(cell.row() == 0 && (1..5).contains(&cell.col()), "{cell}");
     assert!((s.hit_chance(cell).unwrap() - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn undo_brings_the_old_chances_back() {
+    let mut s = session();
+    let first = s.suggestion().unwrap();
+    let before = s.hit_chance(first).unwrap();
+    for answer in ["m", "h"] {
+        s.handle(answer);
+        s.handle("u");
+        assert_eq!(s.suggestion(), Some(first));
+        assert_eq!(s.hit_chance(first), Some(before), "after {answer} and undo");
+    }
+}
+
+#[test]
+fn a_win_that_no_fleet_fits_is_reported() {
+    // The destroyer is sunk on A1-B1. Later the carrier is said to be sunk
+    // at E1 with hits on C1 and D1 only: it would need A1 and B1 too. The
+    // stray hits on G9 and H9 belong to no ship. The count of hits is right,
+    // so only the search for a fleet can see the fault.
+    let shots = "A1:h,B1:s:destroyer,G9:h,H9:h,A3:h,B3:h,C3:s:cruiser,A5:h,B5:h,C5:s:submarine,A7:h,B7:h,C7:h,D7:s:battleship,C1:h,D1:h";
+    let mut s = Session::with_shots(by_name(DEFAULT, 1).unwrap(), shots).unwrap();
+    assert!(matches!(s.handle("E1 s carrier"), Reply::Won { .. }));
+    assert!(!s.answers_fit());
+    // Undoing the last shot of a clean game gives no warning.
+    let mut s = session();
+    let mut board = TargetBoard::new(Fleet::random(&mut StdRng::seed_from_u64(4)));
+    while let Some(cell) = s.suggestion() {
+        let answer = match board.fire(cell).unwrap() {
+            Outcome::Miss => "m".to_string(),
+            Outcome::Hit => "h".to_string(),
+            Outcome::Sunk(kind) => format!("s {}", kind.name()),
+        };
+        s.handle(&answer);
+    }
+    assert!(s.answers_fit());
+    s.handle("u");
+    assert!(s.answers_fit());
 }

@@ -3,9 +3,8 @@ use crate::engine::{Cell, Outcome, FLEET, SIZE};
 use crate::strategy::Knowledge;
 
 /// The cells that surely belong to a sunk ship. A sunk ship lies on its
-/// sinking cell and on cells that were hit before that shot. Where only one
-/// such place is left, all its cells are sure. Where two or more are left,
-/// only the sinking cell is.
+/// sinking cell and on cells that were hit before that shot. The cells that
+/// all such places share are sure.
 pub fn sunk_cells(knowledge: &Knowledge) -> u128 {
     // For each sunk ship: its length, its sinking cell, the hits up to that shot.
     let mut ships: Vec<(usize, u128, u128)> = Vec::new();
@@ -25,12 +24,14 @@ pub fn sunk_cells(knowledge: &Knowledge) -> u128 {
         let mut changed = false;
         for (i, &(len, sinking, hits)) in ships.iter().enumerate() {
             let others = sure.iter().enumerate().filter(|(j, _)| *j != i).fold(0u128, |m, (_, s)| m | s);
-            let mut fitting = placements(SIZE, SIZE, len)
+            let shared = placements(SIZE, SIZE, len)
                 .into_iter()
-                .filter(|mask| mask & sinking != 0 && mask & !hits == 0 && mask & others == 0);
-            if let (Some(only), None) = (fitting.next(), fitting.next()) {
-                changed |= sure[i] != only;
-                sure[i] = only;
+                .filter(|mask| mask & sinking != 0 && mask & !hits == 0 && mask & others == 0)
+                .fold(u128::MAX, |all, mask| all & mask);
+            // No place at all means the answers do not fit; keep what is known.
+            if shared != u128::MAX && sure[i] | shared != sure[i] {
+                sure[i] |= shared;
+                changed = true;
             }
         }
         if !changed {
