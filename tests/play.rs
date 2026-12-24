@@ -338,6 +338,10 @@ fn a_finished_game_is_remembered() {
     for cell in Cell::all() {
         assert_eq!(memory.ship_count(cell) == 1.0, human_fleet.occupied() & cell.bit() != 0);
     }
+    // The window of single layouts holds the game, ship by ship.
+    assert_eq!(memory.recent().len(), 1);
+    assert_eq!(memory.recent()[0].cells, human_fleet.occupied());
+    assert!(memory.recent()[0].spots.is_some());
     // The person searched A1 first... the first target cell has place 1.
     assert_eq!(memory.mean_search_rank(targets[0]), Some(1.0));
 
@@ -351,6 +355,7 @@ fn a_finished_game_is_remembered() {
     let mut memory = Memory::new();
     assert!(game.remember(&mut memory));
     assert_eq!((memory.layouts(), memory.full_layouts(), memory.shot_games()), (0.0, 0.0, 1.0));
+    assert!(memory.recent().is_empty(), "a drawn fleet does not enter the window");
 
     // On paper, after a win of the bot: the 17 cells are known, the ships are not.
     let mut referee = TargetBoard::new(fleet(7));
@@ -372,6 +377,10 @@ fn a_finished_game_is_remembered() {
     let mut memory = Memory::new();
     assert!(game.remember(&mut memory));
     assert_eq!((memory.layouts(), memory.full_layouts(), memory.shot_games()), (1.0, 0.0, 1.0));
+    // In the window: the cells, and no ship spots.
+    assert_eq!(memory.recent().len(), 1);
+    assert_eq!(memory.recent()[0].cells, fleet(7).occupied());
+    assert!(memory.recent()[0].spots.is_none());
     for cell in Cell::all() {
         assert_eq!(memory.ship_count(cell) == 1.0, fleet(7).occupied() & cell.bit() != 0);
     }
@@ -451,9 +460,13 @@ fn after_a_win_on_paper_the_person_can_type_the_fleet_in() {
     let problem = game.remember_paper_fleet(&mut memory, &wrong).unwrap_err();
     assert!(problem.contains("does not fit the game"), "{problem}");
     assert_eq!(memory.layouts(), 0.0);
+    assert!(memory.recent().is_empty(), "a refused fleet does not enter the window");
     // The true fleet is remembered, ship by ship.
     game.remember_paper_fleet(&mut memory, &human_fleet).unwrap();
     assert_eq!((memory.layouts(), memory.full_layouts()), (1.0, 1.0));
+    assert_eq!(memory.recent().len(), 1);
+    assert_eq!(memory.recent()[0].cells, human_fleet.occupied());
+    assert!(memory.recent()[0].spots.is_some());
 }
 
 /// A paper game that the person wins at once, after the bot's shots got the
