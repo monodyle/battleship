@@ -377,8 +377,17 @@ fn a_new_game_can_start_with_a_new_shooter() {
     assert!(openings.len() > 3, "{openings:?}");
 }
 
+fn suspects_after(lines: &[&str]) -> Vec<String> {
+    let mut s = session();
+    for line in lines {
+        s.handle(line);
+    }
+    assert!(!s.answers_fit(), "{lines:?} still fit");
+    s.suspects().iter().map(|c| c.to_string()).collect()
+}
+
 #[test]
-fn the_helper_names_the_answers_that_may_be_wrong() {
+fn the_helper_names_the_cells_where_another_answer_repairs_the_board() {
     // A hit at A1 with misses at B1 and A2: no ship can lie on A1. Any one
     // of the three answers may be the slip; the far misses cannot be.
     let mut s = session();
@@ -386,15 +395,33 @@ fn the_helper_names_the_answers_that_may_be_wrong() {
         s.handle(line);
     }
     assert!(s.suspects().is_empty(), "the answers still fit");
-    s.handle("A2 m");
-    let names: Vec<String> = s.suspects().iter().map(|c| c.to_string()).collect();
-    assert_eq!(names, ["A1", "B1", "A2"]);
+    assert_eq!(suspects_after(&["J10 m", "A1 h", "H7 m", "B1 m", "A2 m"]), ["A1", "B1", "A2"]);
+
+    // A false miss before a sinking: the destroyer lay on A1-A2, and A1 was
+    // answered "miss". Taking an answer away would not find it; another
+    // answer at A1 does.
+    let names = suspects_after(&["J10 h", "A1 m", "B2 h", "A2 s destroyer", "B3 h", "B4 h", "B5 s battleship"]);
+    assert!(names.contains(&"A1".to_string()), "{names:?}");
+    // A cell where no other answer can be true is not named: with A2 a
+    // plain hit, A1 cannot be anything else.
+    let names = suspects_after(&["A1 h", "A2 h", "B1 m", "B2 m", "A3 m"]);
+    assert!(!names.contains(&"A1".to_string()) && !names.is_empty(), "{names:?}");
 
     let mut out = Vec::new();
     let mut s = session();
     run_loop(&mut s, "J10 m\nA1 h\nH7 m\nB1 m\nA2 m\nq\n".as_bytes(), &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("the board fits again without one of these answers: A1, B1, A2"), "{text}");
+    assert!(text.contains("another answer at one of these cells makes the board fit: A1, B1, A2"), "{text}");
+
+    // A game that was "won" with answers no fleet fits names them too.
+    let won = "A1 h\nB1 h\nC1 h\nD1 h\nE1 s carrier\nA3 h\nB3 h\nC3 h\nD3 s battleship\nA5 h\nB5 h\nC5 s cruiser\n\
+               J10 h\nA9 h\nB9 h\nB10 s destroyer\nC9 s submarine\nq\n";
+    let mut out = Vec::new();
+    let mut s = session();
+    run_loop(&mut s, won.as_bytes(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let line = text.lines().find(|l| l.contains("another answer at one of these cells")).expect(&text);
+    assert!(line.contains("B10"), "{line}");
 
     // Two slips: no single answer repairs the board, so none is named.
     let mut s = session();

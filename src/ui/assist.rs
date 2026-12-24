@@ -2,7 +2,7 @@
 //! answer to each shot here, and gets the next best shot.
 
 use super::render::{fleet_status, target_board};
-use crate::engine::{Cell, Outcome, ShipKind};
+use crate::engine::{Cell, Outcome, ShipKind, FLEET};
 use crate::strategy::{some_layout_fits, Knowledge, Posterior, Shooter};
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
@@ -111,21 +111,29 @@ impl Session {
         }
     }
 
-    /// When no fleet fits the answers: the shots whose answer, taken away,
-    /// lets some fleet fit again. One of them is likely the slip. Empty
-    /// when the answers fit, or when more than one answer must be wrong.
+    /// When no fleet fits the answers: the cells where another answer
+    /// (miss, hit, or sunk with any ship) lets some fleet fit again. If one
+    /// answer was a slip, it is at one of these cells. Empty when the
+    /// answers fit, or when no single change repairs the board.
     pub fn suspects(&self) -> Vec<Cell> {
         if self.answers_fit() {
             return Vec::new();
         }
-        let history = self.knowledge.history();
-        (0..history.len())
-            .filter(|&skip| {
-                let rest: Vec<_> = history.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, e)| *e).collect();
-                Knowledge::from_history(&rest).is_ok_and(|k| some_layout_fits(&k))
-            })
-            .map(|i| history[i].0)
-            .collect()
+        let mut history = self.knowledge.history().to_vec();
+        let others = [Outcome::Miss, Outcome::Hit].into_iter().chain(FLEET.into_iter().map(Outcome::Sunk));
+        let mut found = Vec::new();
+        for at in 0..history.len() {
+            let (cell, given) = history[at];
+            let repairs = others.clone().filter(|o| *o != given).any(|other| {
+                history[at] = (cell, other);
+                Knowledge::from_history(&history).is_ok_and(|k| some_layout_fits(&k))
+            });
+            history[at] = (cell, given);
+            if repairs {
+                found.push(cell);
+            }
+        }
+        found
     }
 
     /// The chance of a hit at an open cell, from 0 to 1. `None` when no
@@ -333,6 +341,7 @@ pub fn run_loop(
                 write!(output, "\n{}", session.board())?;
                 if !session.answers_fit() {
                     writeln!(output, "! No fleet fits these answers, so one of them must be wrong. u takes back the last one.")?;
+                    suspects_line(session, &mut output)?;
                 }
                 writeln!(output, "All five ships are sunk after {shots} shots. n starts a new game, q quits.")?;
             }
@@ -342,6 +351,15 @@ pub fn run_loop(
         }
         prompt(session, &mut output)?;
     }
+}
+
+/// Says where a single other answer would make the board fit again.
+fn suspects_line(session: &Session, output: &mut impl Write) -> std::io::Result<()> {
+    let suspects: Vec<String> = session.suspects().iter().map(|c| c.to_string()).collect();
+    if !suspects.is_empty() {
+        writeln!(output, "! I checked: another answer at one of these cells makes the board fit: {}.", suspects.join(", "))?;
+    }
+    Ok(())
 }
 
 fn prompt(session: &Session, output: &mut impl Write) -> std::io::Result<()> {
@@ -361,10 +379,7 @@ fn prompt(session: &Session, output: &mut impl Write) -> std::io::Result<()> {
         }
         None => {
             writeln!(output, "! No fleet fits these answers, so one of them must be wrong.")?;
-            let suspects: Vec<String> = session.suspects().iter().map(|c| c.to_string()).collect();
-            if !suspects.is_empty() {
-                writeln!(output, "! I checked: the board fits again without one of these answers: {}.", suspects.join(", "))?;
-            }
+            suspects_line(session, output)?;
             writeln!(output, "! b shows the board. u takes back the last answer; repeat it to go further back.")?;
             writeln!(output, "Next shot, as a guess: {cell}   (found in {think:.1} ms)")?;
         }
