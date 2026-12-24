@@ -1,0 +1,244 @@
+//! A full game in the terminal: a person against the bot.
+//!
+//! The person's fleet is either kept by the program, which then answers the
+//! bot's shots itself, or kept on paper, and the person answers each shot.
+
+use super::assist::parse_outcome;
+use super::render::{fleet_status, grid, target_board};
+use crate::bot::Bot;
+use crate::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard, FLEET, SIZE};
+use std::io::{BufRead, Write};
+
+pub const HELP: &str = "\
+Enter a cell to shoot, like E5.
+When the bot shoots and your fleet is on paper, answer m (miss), h (hit),
+or s <ship> (sunk: carrier, battleship, cruiser, submarine, destroyer).
+Other commands:  b  show the boards    ?  this help    q  quit
+";
+
+/// Where the person's fleet is.
+pub enum Human {
+    /// The program holds the fleet and answers the bot's shots.
+    OnScreen { board: TargetBoard, fleet: Fleet },
+    /// The person holds the fleet and answers the bot's shots.
+    OnPaper,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Turn {
+    /// The person enters a shot.
+    HumanShoots,
+    /// The bot has shot at this cell and waits for the answer.
+    BotWaits(Cell),
+    Over { human_won: bool },
+}
+
+pub struct Game {
+    bot: Bot,
+    human: Human,
+    turn: Turn,
+}
+
+impl Game {
+    pub fn new(bot: Bot, human: Human, bot_first: bool) -> (Game, String) {
+        let mut game = Game { bot, human, turn: Turn::HumanShoots };
+        let mut text = String::new();
+        if bot_first {
+            game.bot_shoots(&mut text);
+        }
+        (game, text)
+    }
+
+    pub fn turn(&self) -> Turn {
+        self.turn
+    }
+
+    pub fn bot(&self) -> &Bot {
+        &self.bot
+    }
+
+    /// Handles one line of input and returns the text to show.
+    /// `None` means the person quit.
+    pub fn handle(&mut self, line: &str) -> Option<String> {
+        let line = line.trim().to_ascii_lowercase();
+        let mut text = String::new();
+        match line.as_str() {
+            "q" | "quit" | "exit" => return None,
+            "?" | "help" => return Some(HELP.to_string()),
+            "b" | "board" | "boards" => return Some(self.boards()),
+            _ => {}
+        }
+        match self.turn {
+            Turn::Over { .. } => text.push_str("The game is over. q quits.\n"),
+            Turn::HumanShoots => match Cell::parse(&line) {
+                None => text.push_str("! Enter a cell to shoot, like E5. ? shows all commands.\n"),
+                Some(cell) => match self.bot.answer(cell) {
+                    Err(error) => text.push_str(&format!("! {cell}: {error}.\n")),
+                    Ok(outcome) => {
+                        text.push_str(&match outcome {
+                            Outcome::Miss => format!("You shoot {cell}: miss.\n"),
+                            Outcome::Hit => format!("You shoot {cell}: hit!\n"),
+                            Outcome::Sunk(kind) => format!("You shoot {cell}: hit. You sank my {kind}!\n"),
+                        });
+                        if self.bot.has_lost() {
+                            self.turn = Turn::Over { human_won: true };
+                            text.push_str(&self.ending());
+                        } else {
+                            self.bot_shoots(&mut text);
+                        }
+                    }
+                },
+            },
+            Turn::BotWaits(cell) => match parse_outcome(&line) {
+                Err(_) if Cell::parse(&line).is_some() => {
+                    text.push_str(&format!("! First answer my shot at {cell}: m, h, or s <ship>.\n"))
+                }
+                Err(message) => text.push_str(&format!("! {message}\n")),
+                Ok(outcome) => self.bot_hears(cell, outcome, &mut text),
+            },
+        }
+        Some(text)
+    }
+
+    /// The bot takes its shot. With the fleet on screen the answer comes at
+    /// once; with the fleet on paper the game waits for the person.
+    fn bot_shoots(&mut self, text: &mut String) {
+        let cell = self.bot.next_shot();
+        match &mut self.human {
+            Human::OnPaper => {
+                text.push_str(&format!("I shoot {cell}. What is the answer? (m, h, s <ship>)\n"));
+                self.turn = Turn::BotWaits(cell);
+            }
+            Human::OnScreen { board, .. } => {
+                let outcome = board.fire(cell).expect("the bot shoots legal cells");
+                self.bot_hears(cell, outcome, text);
+            }
+        }
+    }
+
+    fn bot_hears(&mut self, cell: Cell, outcome: Outcome, text: &mut String) {
+        if let Err(error) = self.bot.hear(cell, outcome) {
+            text.push_str(&format!("! {cell} {outcome}: {error}. Please check your board and answer again.\n"));
+            self.turn = Turn::BotWaits(cell);
+            return;
+        }
+        if matches!(self.human, Human::OnScreen { .. }) {
+            text.push_str(&match outcome {
+                Outcome::Miss => format!("I shoot {cell}: miss.\n"),
+                Outcome::Hit => format!("I shoot {cell}: hit!\n"),
+                Outcome::Sunk(kind) => format!("I shoot {cell}: hit. I sank your {kind}!\n"),
+            });
+        }
+        if self.bot.has_won() {
+            self.turn = Turn::Over { human_won: false };
+            text.push_str(&self.ending());
+        } else {
+            self.turn = Turn::HumanShoots;
+        }
+    }
+
+    fn ending(&self) -> String {
+        let human_won = self.turn == Turn::Over { human_won: true };
+        let shots = if human_won { self.bot.incoming().len() } else { self.bot.knowledge().shots_fired() };
+        let who = if human_won { "You win" } else { "I win" };
+        format!(
+            "\n{who} after {shots} shots. My fleet was:\n{}",
+            fleet_board(self.bot.fleet(), self.bot.incoming())
+        )
+    }
+
+    /// Both boards as text.
+    pub fn boards(&self) -> String {
+        let mut text = String::from("Your shots at my fleet:\n");
+        let mut mine = crate::strategy::Knowledge::new();
+        for &(cell, outcome) in self.bot.incoming() {
+            mine.record(cell, outcome).expect("the answers of the bot fit");
+        }
+        text.push_str(&target_board(&mine, None));
+        text.push_str(&fleet_status(&mine));
+        text.push_str("\n\nMy shots at your fleet:\n");
+        match &self.human {
+            Human::OnScreen { fleet, board } => text.push_str(&fleet_board(fleet, board.history())),
+            Human::OnPaper => text.push_str(&target_board(self.bot.knowledge(), None)),
+        }
+        text.push_str(&fleet_status(self.bot.knowledge()));
+        text.push_str("\n. open   o miss   X hit   # sinking shot   letters: your ships\n");
+        text
+    }
+}
+
+/// A fleet with the shots at it: ship cells as letters, `X` where hit, `o` for misses.
+pub fn fleet_board(fleet: &Fleet, shots: &[(Cell, Outcome)]) -> String {
+    let mut symbols = [b'.'; SIZE * SIZE];
+    for kind in FLEET {
+        let letter = match kind {
+            ShipKind::Carrier => b'C',
+            ShipKind::Battleship => b'B',
+            ShipKind::Cruiser => b'R',
+            ShipKind::Submarine => b'S',
+            ShipKind::Destroyer => b'D',
+        };
+        for cell in Cell::all().filter(|c| fleet.mask(kind) & c.bit() != 0) {
+            symbols[cell.index()] = letter;
+        }
+    }
+    for &(cell, outcome) in shots {
+        symbols[cell.index()] = if outcome.is_hit() { b'X' } else { b'o' };
+    }
+    grid(&symbols)
+}
+
+/// Reads a fleet like `carrier:A1:h, battleship:B3:v, cruiser:D5:h, submarine:F7:v, destroyer:J1:v`.
+/// Each ship has its first cell and a direction: `h` runs right, `v` runs down.
+pub fn parse_fleet(text: &str) -> Result<Fleet, String> {
+    let mut ships = Vec::new();
+    for item in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let parts: Vec<&str> = item.split(':').map(str::trim).collect();
+        let [name, cell, dir] = parts[..] else {
+            return Err(format!("{item:?}: write a ship as name:cell:h or name:cell:v"));
+        };
+        let kind = ShipKind::parse(name).ok_or(format!("{item:?}: unknown ship {name:?}"))?;
+        let origin = Cell::parse(cell).ok_or(format!("{item:?}: unknown cell {cell:?}"))?;
+        let orientation = match dir.to_ascii_lowercase().as_str() {
+            "h" => Orientation::Horizontal,
+            "v" => Orientation::Vertical,
+            _ => return Err(format!("{item:?}: the direction is h (right) or v (down)")),
+        };
+        ships.push(Placement { kind, origin, orientation });
+    }
+    Fleet::new(&ships).map_err(|e| e.to_string())
+}
+
+/// Runs a game on a stream of lines until it ends, `q`, or the end of the input.
+pub fn run_loop(
+    mut game: Game,
+    opening: &str,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> std::io::Result<Game> {
+    writeln!(output, "Battleship against the bot. Enter a cell to shoot, like E5. ? shows the commands.\n")?;
+    write!(output, "{}{opening}", game.boards())?;
+    let mut bytes = Vec::new();
+    while !matches!(game.turn(), Turn::Over { .. }) {
+        prompt(&game, &mut output)?;
+        bytes.clear();
+        if input.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+        // Bytes that are not text become a line the game does not understand.
+        match game.handle(&String::from_utf8_lossy(&bytes)) {
+            None => break,
+            Some(text) => write!(output, "{text}")?,
+        }
+    }
+    Ok(game)
+}
+
+fn prompt(game: &Game, output: &mut impl Write) -> std::io::Result<()> {
+    match game.turn() {
+        Turn::HumanShoots => write!(output, "Your shot> ")?,
+        Turn::BotWaits(cell) => write!(output, "Answer for {cell}> ")?,
+        Turn::Over { .. } => {}
+    }
+    output.flush()
+}

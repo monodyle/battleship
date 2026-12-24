@@ -1,0 +1,195 @@
+//! Acceptance tests for the bot in a full game: it places its ships,
+//! shoots, and answers the shots of the opponent.
+
+use battleship::arena::{play_match, Player};
+use battleship::bot::{self, Bot, Placer, UniformPlacer};
+use battleship::engine::{Cell, Fleet, Outcome, ShipKind, ShotError, TargetBoard};
+use battleship::strategy::{by_name, DEFAULT};
+use battleship::ui::play::{fleet_board, parse_fleet, run_loop, Game, Human, Turn};
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+
+fn fleet(seed: u64) -> Fleet {
+    Fleet::random(&mut StdRng::seed_from_u64(seed))
+}
+
+fn bot(seed: u64) -> Bot {
+    Bot::new(by_name(DEFAULT, seed).unwrap(), fleet(seed))
+}
+
+const STACKED: &str = "carrier:A1:h, battleship:A2:h, cruiser:A3:h, submarine:A4:h, destroyer:A5:h";
+
+#[test]
+fn the_bot_places_a_legal_fleet() {
+    let mut rng = StdRng::seed_from_u64(1);
+    for _ in 0..100 {
+        let fleet = UniformPlacer.place(&mut rng);
+        assert_eq!(Fleet::new(fleet.placements()), Ok(fleet));
+    }
+}
+
+#[test]
+fn the_bot_answers_shots_at_its_fleet() {
+    let mut bot = Bot::new(by_name(DEFAULT, 1).unwrap(), parse_fleet(STACKED).unwrap());
+    let c = |s| Cell::parse(s).unwrap();
+    assert_eq!(bot.answer(c("J10")), Ok(Outcome::Miss));
+    assert_eq!(bot.answer(c("A5")), Ok(Outcome::Hit));
+    assert_eq!(bot.answer(c("B5")), Ok(Outcome::Sunk(ShipKind::Destroyer)));
+    assert_eq!(bot.answer(c("B5")), Err(ShotError::AlreadyShot));
+    assert_eq!(bot.incoming().len(), 3);
+    assert!(!bot.has_lost());
+}
+
+#[test]
+fn the_bot_keeps_its_shot_until_it_hears_the_answer() {
+    let mut bot = bot(2);
+    let shot = bot.next_shot();
+    assert_eq!(bot.next_shot(), shot);
+    bot.hear(shot, Outcome::Miss).unwrap();
+    assert_ne!(bot.next_shot(), shot);
+    assert_eq!(bot.knowledge().history(), [(shot, Outcome::Miss)]);
+}
+
+#[test]
+fn two_bots_play_a_full_legal_game() {
+    for seed in 0..100u64 {
+        let (fleet_a, fleet_b) = (fleet(seed), fleet(seed + 500));
+        let mut a = Bot::new(by_name("hunt", seed).unwrap(), fleet_a.clone());
+        let mut b = Bot::new(by_name("hunt-parity", seed).unwrap(), fleet_b.clone());
+        let a_wins = bot::play(&mut a, &mut b);
+        // Exactly one side has lost, and the winner sank all 17 cells.
+        assert_eq!((a.has_won(), b.has_lost()), (a_wins, a_wins));
+        assert_eq!((b.has_won(), a.has_lost()), (!a_wins, !a_wins));
+        let winner = if a_wins { &a } else { &b };
+        assert_eq!(winner.knowledge().hit_count(), 17);
+        // The same game through the arena has the same winner.
+        let again = play_match(
+            by_name("hunt", seed).unwrap().as_mut(),
+            fleet_a,
+            by_name("hunt-parity", seed).unwrap().as_mut(),
+            fleet_b,
+        );
+        assert_eq!(again.winner == Player::First, a_wins, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_fleet_is_read_from_text() {
+    let fleet = parse_fleet(STACKED).unwrap();
+    assert_eq!(fleet.occupied().count_ones(), 17);
+    assert!(parse_fleet("carrier:A1:h").unwrap_err().contains("one of each"));
+    assert!(parse_fleet(&STACKED.replace("A5:h", "A1:v")).unwrap_err().contains("overlap"));
+    assert!(parse_fleet(&STACKED.replace("carrier:A1", "carrier:H1")).unwrap_err().contains("leaves the board"));
+    assert!(parse_fleet(&STACKED.replace("A5:h", "A5:x")).is_err());
+    assert!(parse_fleet(&STACKED.replace("destroyer", "boat")).is_err());
+    let board = fleet_board(&fleet, &[(Cell::parse("A1").unwrap(), Outcome::Hit), (Cell::parse("J1").unwrap(), Outcome::Miss)]);
+    assert!(board.lines().nth(1).unwrap().starts_with("  1 X C C C C . . . . o"), "{board}");
+    assert!(board.lines().nth(5).unwrap().starts_with("  5 D D ."), "{board}");
+}
+
+/// The cells of a fleet, to shoot it down in order.
+fn cells_of(fleet: &Fleet) -> Vec<Cell> {
+    Cell::all().filter(|c| fleet.occupied() & c.bit() != 0).collect()
+}
+
+#[test]
+fn a_person_can_win_on_screen() {
+    let bot = bot(3);
+    let targets = cells_of(bot.fleet());
+    let human_fleet = fleet(99);
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet };
+    let (mut game, opening) = Game::new(bot, human, false);
+    assert_eq!(opening, "");
+    let mut text = String::new();
+    for (i, cell) in targets.iter().enumerate() {
+        assert_eq!(game.turn(), Turn::HumanShoots);
+        text = game.handle(&cell.to_string()).unwrap();
+        assert!(text.starts_with(&format!("You shoot {cell}: hit")), "{text}");
+        if i + 1 < targets.len() {
+            // The bot shot back at once, because the fleet is on screen.
+            assert!(text.contains("I shoot "), "{text}");
+        }
+    }
+    assert_eq!(game.turn(), Turn::Over { human_won: true });
+    assert!(text.contains("You win after 17 shots"), "{text}");
+    assert!(text.contains("My fleet was"), "{text}");
+    assert_eq!(game.bot().knowledge().shots_fired(), 16);
+}
+
+#[test]
+fn bad_input_in_a_game_changes_nothing() {
+    let (mut game, _) = Game::new(bot(4), Human::OnPaper, false);
+    for bad in ["", "banana", "K1", "m"] {
+        assert!(game.handle(bad).unwrap().starts_with('!'), "{bad:?}");
+        assert_eq!(game.turn(), Turn::HumanShoots);
+    }
+    assert_eq!(game.bot().incoming().len(), 0);
+    game.handle("A1").unwrap();
+    let Turn::BotWaits(cell) = game.turn() else { panic!() };
+    // Now the bot waits for an answer; a cell is not an answer.
+    assert!(game.handle("B2").unwrap().contains(&format!("First answer my shot at {cell}")));
+    assert!(game.handle("s").unwrap().starts_with('!'));
+    assert_eq!(game.turn(), Turn::BotWaits(cell));
+    game.handle("m").unwrap();
+    assert_eq!(game.turn(), Turn::HumanShoots);
+    // The same cell twice is refused.
+    assert!(game.handle("A1").unwrap().contains("shot before"));
+    assert!(game.handle("q").is_none());
+}
+
+#[test]
+fn the_bot_can_win_against_a_fleet_on_paper() {
+    // The person keeps the fleet on paper and answers each shot of the bot.
+    let paper = fleet(7);
+    let mut referee = TargetBoard::new(paper);
+    let the_bot = bot(5);
+    // The person shoots only water, so the bot must win.
+    let water: Vec<Cell> = Cell::all().filter(|c| the_bot.fleet().occupied() & c.bit() == 0).collect();
+    let mut next_human_shot = water.into_iter();
+    let (mut game, opening) = Game::new(the_bot, Human::OnPaper, true);
+    assert!(opening.contains("I shoot "), "{opening}");
+    loop {
+        match game.turn() {
+            Turn::BotWaits(cell) => {
+                let answer = match referee.fire(cell).unwrap() {
+                    Outcome::Miss => "m".to_string(),
+                    Outcome::Hit => "h".to_string(),
+                    Outcome::Sunk(kind) => format!("s {kind}"),
+                };
+                game.handle(&answer).unwrap();
+            }
+            Turn::HumanShoots => {
+                game.handle(&next_human_shot.next().unwrap().to_string()).unwrap();
+            }
+            Turn::Over { human_won } => {
+                assert!(!human_won);
+                break;
+            }
+        }
+    }
+    assert!(referee.all_sunk());
+}
+
+#[test]
+fn a_wrong_answer_on_paper_is_caught_when_it_cannot_be_true() {
+    let (mut game, _) = Game::new(bot(6), Human::OnPaper, true);
+    let Turn::BotWaits(cell) = game.turn() else { panic!() };
+    // The first shot cannot sink a ship.
+    let text = game.handle("s destroyer").unwrap();
+    assert!(text.starts_with('!') && text.contains("does not fit"), "{text}");
+    assert_eq!(game.turn(), Turn::BotWaits(cell));
+}
+
+#[test]
+fn the_loop_plays_from_a_stream_of_lines() {
+    let human_fleet = fleet(11);
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet };
+    let (game, opening) = Game::new(bot(8), human, false);
+    let mut out = Vec::new();
+    let game = run_loop(game, &opening, &b"A1\nwhat\n\xff\nb\nA2\r\nq\nA3\n"[..], &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches("You shoot ").count(), 2, "{text}");
+    assert_eq!(text.matches("I shoot ").count(), 2, "{text}");
+    assert_eq!(game.bot().incoming().len(), 2);
+    assert!(text.contains("Your shots at my fleet"));
+}

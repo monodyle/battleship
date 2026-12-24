@@ -4,6 +4,7 @@ mod args;
 mod assist;
 mod bench;
 mod heatmap;
+mod play;
 
 pub use args::Args;
 
@@ -15,6 +16,12 @@ Commands:
             --strategy NAME (default: the strongest)  --seed N
             --shots E5:m,D4:h,D5:s:destroyer (start from these shots)
             --once (print the next shot and stop)
+  play      Play a full game against the bot
+            --fleet carrier:A1:h,battleship:B3:v,cruiser:D5:h,submarine:F7:v,destroyer:J1:v
+                    (your ships: first cell, then h = to the right or v = down;
+                     default: a random fleet)
+            --paper (keep your fleet on paper and answer the bot's shots yourself)
+            --bot-first  --strategy NAME  --seed N
   bench     Play many games from fixed seeds and print strength and speed
             --games N (default 10000)  --set A|B (default A)
             --strategies a,b,c (default all; the first is the reference)
@@ -36,6 +43,7 @@ pub fn run(raw: &[String]) -> i32 {
         "heatmap" => heatmap::run(args),
         "bench" => bench::run(args),
         "assist" => assist::run(args),
+        "play" => play::run(args),
         "strategies" => {
             for e in crate::strategy::STRATEGIES {
                 println!("{:<12} {}", e.name, e.about);

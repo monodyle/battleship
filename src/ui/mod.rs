@@ -3,4 +3,5 @@
 //! so that tests can drive it with strings.
 
 pub mod assist;
+pub mod play;
 pub mod render;
