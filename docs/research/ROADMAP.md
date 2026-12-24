@@ -6,12 +6,11 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 ## Open, ranked
 
 1. **Posterior over whole layouts.** Count or sample layouts that agree with every hit, miss, and sunk ship. C. Liam Brown's calculator does this.
-2. **Battle helper.** The person enters each result and gets the next shot. (goal 2)
-3. **Full game as a bot**: place ships, shoot, answer shots, in the terminal. (goal 3)
-4. **Opponent memory**: where the opponent places ships and shoots, saved between games. (goal 4)
-5. **Use the memory**: a prior for shooting, and ship placement away from the opponent's early shots. Measure the gain and the guards.
-6. Speed of one move at p95, in each phase of the game.
-7. Ship placement of the bot against a strong shooter.
+2. **Full game as a bot**: place ships, shoot, answer shots, in the terminal. (goal 3)
+3. **Opponent memory**: where the opponent places ships and shoots, saved between games. (goal 4)
+4. **Use the memory**: a prior for shooting, and ship placement away from the opponent's early shots. Measure the gain and the guards.
+5. Speed of one move at p95, in each phase of the game.
+6. Ship placement of the bot against a strong shooter.
 - From playing the helper as a user (turn 5): it shows one cell and no reason. Show the chance of a hit, and the next best cells for when the person wants another shot.
 - From playing: the board marks the sinking shot only. Mark all cells of a sunk ship when they are clear.
 - From playing: a fleet on the edges took `density` 60 shots. That is a habit the learning should catch.
@@ -26,6 +25,7 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 | 2 | build | Strategy interface, `random`, `hunt`, `hunt-parity`, arena, `bench` command | 33 tests pass. Set A, 20,000 games: random 95.43 shots (theory 95.39), hunt 66.08, hunt-parity 61.14 (median 62; Berry reports 64 for his hunt/target with parity). All moves under 0.01 ms at p95. Command: `battleship bench --games 20000`. |
 | 3 | improve (research turn 000) | Baseline of the simple strategies, no code change | 10,000 games: `hunt-parity` 61.06 shots on set A, 61.16 on set B. The benchmark repeats exactly. Smallest gain that can be kept: about 0.4 shots. |
 | 4 | improve (research turn 001) | `density`: count where each ship afloat can lie, shoot the most likely cell (Berry's method) | KEEP. 61.06 -> 44.06 shots on set A, 61.16 -> 44.27 on set B (10,000 games each). 44.28 over 400,000 games. p95 per move 0.006 ms. |
+| 5 | build | Battle helper: `battleship assist`. The person enters m, h, or s <ship> and gets the next shot; undo, board, new game, start from a list of shots | 47 tests pass (10 new). A full game through the helper works; an answer comes in about 1 ms with `density`. Played as a user: see the new pain points in the list above. |
 
 ## Sources
 

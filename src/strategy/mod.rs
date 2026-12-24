@@ -58,6 +58,9 @@ pub const STRATEGIES: &[Entry] = &[
     },
 ];
 
+/// The strongest strategy that meets the speed target. The battle helper uses it.
+pub const DEFAULT: &str = "density";
+
 /// Builds the strategy with this name.
 pub fn by_name(name: &str, seed: u64) -> Option<Box<dyn Shooter>> {
     STRATEGIES.iter().find(|e| e.name == name).map(|e| (e.build)(seed))
