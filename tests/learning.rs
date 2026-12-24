@@ -201,6 +201,7 @@ fn the_benchmark_does_not_depend_on_the_thread_count() {
     let b = run("favourites", 7, 6, 8, LearnConfig::ON, 3).unwrap();
     assert_eq!(a, b);
     assert_eq!(a.len(), 6);
+    assert_eq!(run("learner", 7, 4, 30, LearnConfig::ON, 1), run("learner", 7, 4, 30, LearnConfig::ON, 3));
     // A memory that is switched off gains nothing, exactly.
     let same = run("favourites", 7, 6, 8, LearnConfig::OFF, 2).unwrap();
     assert!(same.iter().all(|(off, on)| off == on));
@@ -248,9 +249,11 @@ fn an_opponent_that_learns_beats_a_bot_that_does_not() {
         games += 20.0;
         // The opponent's layouts are legal fleets of 17 cells.
         assert!(off.opponent_layouts.iter().all(|m| m.count_ones() == 17));
+        // Neither side fired an illegal shot, with or without weights.
+        assert_eq!((off.illegal_shots, on.illegal_shots), (0, 0));
     }
     assert!(off_wins / games < 0.42, "{}", off_wins / games);
     assert!(on_wins / games > off_wins / games + 0.10, "{} against {}", on_wins / games, off_wins / games);
     // The same series again gives the same games.
-    assert_eq!(play_series("learner", 5, 0, 10, LearnConfig::ON), play_series("learner", 5, 0, 10, LearnConfig::ON));
+    assert_eq!(play_series("learner", 5, 0, 40, LearnConfig::ON), play_series("learner", 5, 0, 40, LearnConfig::ON));
 }

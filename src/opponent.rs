@@ -34,7 +34,8 @@ pub enum ShootHabit {
     /// around each hit.
     FixedOrder,
     /// Has a personal search order and keeps to it loosely: in each game
-    /// every cell moves up to 15 places forward or back.
+    /// random noise of up to 15 places is added to the place of each cell,
+    /// so a cell can move up to 29 places.
     LooseOrder,
     /// The `density` strategy. It has no random choice, so its search order
     /// is the same in every game until the first hit.
@@ -59,7 +60,7 @@ pub struct Kind {
 /// The game of a series at which a habit changer switches (counted from 0).
 pub const SWITCH_AT: usize = 25;
 
-/// How many places a cell can move in the order of the `loose` opponent.
+/// The largest noise on the place of a cell in the order of the `loose` opponent.
 pub const LOOSE: f64 = 15.0;
 
 pub const KINDS: &[Kind] = &[
@@ -71,7 +72,7 @@ pub const KINDS: &[Kind] = &[
     Kind { name: "scanner", about: "uniform layouts, the same search order in every game", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::FixedOrder, learns: false },
     Kind { name: "density", about: "uniform layouts, shoots with the density strategy", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Density, learns: false },
     Kind { name: "switcher", about: "tends to the border for 25 games, then to the middle", place: PlaceHabit::Edges, place_later: Some(PlaceHabit::Centre), shoot: ShootHabit::Random, learns: false },
-    Kind { name: "loose", about: "uniform layouts, a personal search order kept loosely (each cell up to 15 places off)", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::LooseOrder, learns: false },
+    Kind { name: "loose", about: "uniform layouts, a personal search order kept loosely (noise of up to 15 places per cell)", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::LooseOrder, learns: false },
     Kind { name: "learner", about: "the learning bot itself: it remembers the bot's layouts and shots and uses them", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Density, learns: true },
 ];
 
@@ -134,7 +135,7 @@ impl Opponent {
         }
     }
 
-    /// The personal search order. Only a scanner uses it.
+    /// The personal search order. `scanner` follows it exactly, `loose` roughly.
     pub fn search_plan(&self) -> &[Cell] {
         &self.order
     }

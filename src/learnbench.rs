@@ -3,7 +3,8 @@
 //! Each series is played twice from the same seeds, once by a bot that does
 //! not use its memory and once by a bot that does. The opponent's layouts
 //! and random choices are the same in both, so the difference is what the
-//! memory is worth.
+//! memory is worth. The exception is the opponent `learner`: it reacts to
+//! what our bot did in earlier games, so its layouts differ between the arms.
 
 use crate::arena::play_solo_traced;
 use crate::learner::{LearnConfig, Learner};
@@ -25,6 +26,8 @@ pub struct SeriesResult {
     /// series must meet the same layouts, unless the opponent learns: its
     /// layouts then depend on how our bot shot before.
     pub opponent_layouts: Vec<u128>,
+    /// Illegal shots of both sides over the whole series. Must be 0.
+    pub illegal_shots: usize,
 }
 
 fn seed(base: u64, series: usize, game: usize, role: u64) -> u64 {
@@ -83,6 +86,7 @@ pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, conf
             let (_, rival_saw) = decide(opp.shots, bot.shots, !bot_first);
             rival.observe(&bot_fleet, &bot_trace[..rival_saw]);
         }
+        result.illegal_shots += bot.illegal + opp.illegal;
         result.bot_shots.push(bot.shots);
         result.opponent_shots.push(opp.shots);
         result.wins.push(f64::from(bot_wins));
