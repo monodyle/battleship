@@ -39,6 +39,24 @@ impl SeedSet {
     }
 }
 
+/// The seed for the random choices of a strategy in one game.
+///
+/// It must say nothing about the board, so it is a one-way mix of the game
+/// and the strategy name: 128 bits of state folded to 64. Two strategies get
+/// different seeds, so their luck in one game is not linked.
+pub fn strategy_seed(set: SeedSet, game: usize, name: &str) -> u64 {
+    let mut state: u128 = 0x5eed_0f5e_ed0f_5eed_1234_5678_9abc_def1 ^ set.seed(game) as u128;
+    for byte in name.bytes().chain([0xff]) {
+        state = (state ^ byte as u128).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+        state ^= state >> 61;
+    }
+    for _ in 0..4 {
+        state = state.wrapping_mul(0xda94_2042_e4dd_58b5_da94_2042_e4dd_58b5 | 1);
+        state ^= state >> 67;
+    }
+    (state >> 64) as u64 ^ state as u64
+}
+
 /// The phases of a game, by shot number, for the speed numbers.
 pub const PHASES: [(&str, usize, usize); 3] =
     [("shots 1-15", 1, 15), ("shots 16-40", 16, 40), ("shots 41+", 41, usize::MAX)];
@@ -71,8 +89,7 @@ pub fn run(name: &str, set: SeedSet, games: usize, threads: usize) -> Option<Run
                     };
                     // Thread t plays games t, t + threads, t + 2 * threads, ...
                     for game in (t..games).step_by(threads) {
-                        // The strategy gets its own seed, not the seed of the board.
-                        let mut shooter = (entry.build)(set.seed(game) ^ 0x5eed_5eed);
+                        let mut shooter = (entry.build)(strategy_seed(set, game, name));
                         let record = play_solo(shooter.as_mut(), set.fleet(game));
                         part.shots.push(record.shots);
                         part.illegal += record.illegal;
@@ -114,9 +131,9 @@ pub struct Strength {
     /// Standard error of the mean.
     pub se: f64,
     pub median: f64,
-    /// The 95th percentile: 5% of the games took this many shots or more.
+    /// The 95th percentile: at least 95% of the games took this many shots or fewer.
     pub p95: f64,
-    /// The mean of the worst 5% of the games.
+    /// The mean of the slowest 5% of the games.
     pub worst5_mean: f64,
     pub max: usize,
 }
@@ -157,25 +174,29 @@ pub fn paired_difference(a: &[usize], b: &[usize]) -> (f64, f64) {
     (mean, (var / n).sqrt())
 }
 
-/// The share of full games that `a` wins against `b` when both shoot at the
-/// same layout in each game and take the first move in turn.
+/// The share of full games that `a` wins against `b`, and its standard error.
+///
+/// In game `i`, `a` shoots at fleet `i` and `b` shoots at fleet `i + 1`, so
+/// each player has its own random fleet, as in a real game. Each pair plays
+/// twice, once with each player moving first.
 ///
 /// The shooters do not react to each other, so the full game is decided by
 /// the two shot counts: fewer shots wins, and on equal counts the player who
 /// moved first wins. `arena::play_match` plays it out shot by shot, and a
 /// test checks that both agree.
-pub fn win_rate(a: &[usize], b: &[usize]) -> f64 {
+pub fn win_rate(a: &[usize], b: &[usize]) -> (f64, f64) {
     assert_eq!(a.len(), b.len());
-    let points: f64 = a
-        .iter()
-        .zip(b)
-        .map(|(x, y)| match x.cmp(y) {
+    let n = a.len();
+    let points: Vec<f64> = (0..n)
+        .map(|i| match a[i].cmp(&b[(i + 1) % n]) {
             std::cmp::Ordering::Less => 1.0,
             std::cmp::Ordering::Equal => 0.5,
             std::cmp::Ordering::Greater => 0.0,
         })
-        .sum();
-    points / a.len() as f64
+        .collect();
+    let rate = points.iter().sum::<f64>() / n as f64;
+    let var = points.iter().map(|p| (p - rate).powi(2)).sum::<f64>() / (n as f64 - 1.0).max(1.0);
+    (rate, (var / n as f64).sqrt())
 }
 
 /// Time of one move in milliseconds: median, 95th percentile, and slowest.

@@ -36,6 +36,11 @@ impl Knowledge {
     }
 
     /// Adds a shot and its answer. A refused answer changes nothing.
+    ///
+    /// The check is cheap and catches plain slips: a cell shot twice, a ship
+    /// sunk twice, a sunk ship without enough hits in a line, too many hits.
+    /// It does not prove that some layout fits all answers. That needs a
+    /// search over layouts.
     pub fn record(&mut self, cell: Cell, outcome: Outcome) -> Result<(), KnowledgeError> {
         if self.is_shot(cell) {
             return Err(KnowledgeError::AlreadyShot(cell));

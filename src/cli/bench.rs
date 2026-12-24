@@ -74,7 +74,7 @@ pub fn report(runs: &[Run]) -> String {
         )
         .unwrap();
     }
-    writeln!(out, "  p95: 5% of the games took this many shots or more. worst 5%: their mean.").unwrap();
+    writeln!(out, "  p95: at least 95% of the games took this many shots or fewer. worst 5%: mean of the slowest 5% of the games.").unwrap();
 
     if runs.len() > 1 {
         let base = &runs[0];
@@ -86,7 +86,7 @@ pub fn report(runs: &[Run]) -> String {
             writeln!(out, "{:<width$} {:>+8.3} +-{:.3} (z = {:+.1})", run.name, mean, se, z).unwrap();
         }
 
-        writeln!(out, "\nWin rate in full games (row against column, same layout, first move in turn)")
+        writeln!(out, "\nWin rate in full games (row against column, own random fleet each, first move in turn)")
             .unwrap();
         write!(out, "{:<width$}", "").unwrap();
         for run in runs {
@@ -99,12 +99,14 @@ pub fn report(runs: &[Run]) -> String {
                 if a.name == b.name {
                     write!(out, " {:>width$}", "-").unwrap();
                 } else {
-                    let rate = 100.0 * win_rate(&a.shots, &b.shots);
+                    let rate = 100.0 * win_rate(&a.shots, &b.shots).0;
                     write!(out, " {:>w$.1}%", rate, w = width - 1).unwrap();
                 }
             }
             writeln!(out).unwrap();
         }
+        let worst_se = 100.0 * (0.25 / runs[0].shots.len() as f64).sqrt();
+        writeln!(out, "  standard error of a win rate: at most {worst_se:.1} points").unwrap();
     }
 
     writeln!(out, "\nSpeed: time for one move in milliseconds (target: p95 under 100 in every phase)")
