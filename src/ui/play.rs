@@ -6,6 +6,7 @@
 use super::assist::parse_outcome;
 use super::render::{fleet_status, grid, target_board};
 use crate::bot::Bot;
+use crate::strategy::Shooter;
 use crate::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard, FLEET, SIZE};
 use crate::learner::{LearnConfig, Learner};
 use crate::memory::Memory;
@@ -17,6 +18,7 @@ Enter a cell to shoot, like E5.
 When the bot shoots and your fleet is on paper, answer m (miss), h (hit),
 or s <ship> (sunk: carrier, battleship, cruiser, submarine, destroyer).
 Other commands:  b  show the boards    ?  this help    q  quit
+                 hint  the cell the battle helper would shoot, with its hit chance
                  u  take back your last answer to a shot of the bot (fleet on paper)
 ";
 
@@ -91,6 +93,7 @@ impl Game {
             "?" | "help" => return Some(HELP.to_string()),
             "b" | "board" | "boards" => return Some(self.boards()),
             "u" | "undo" => return Some(self.undo()),
+            "hint" => return Some(self.hint()),
             _ => {}
         }
         match self.turn {
@@ -258,6 +261,23 @@ impl Game {
         format!("\n{who} after {shots} shots. My fleet was:\n{}", fleet_board(fleet, self.bot.incoming()))
     }
 
+    /// What the battle helper would shoot now, from the person's own shots.
+    /// It knows what the person knows and nothing else.
+    fn hint(&self) -> String {
+        if self.turn != Turn::HumanShoots {
+            return "! A hint is for your own shot. First finish this step.\n".to_string();
+        }
+        let mut known = crate::strategy::Knowledge::new();
+        for &(cell, outcome) in self.bot.incoming() {
+            known.record(cell, outcome).expect("the answers of the bot fit");
+        }
+        let cell = crate::strategy::Density::new().next_shot(&known);
+        match crate::strategy::Posterior::new().chances(&known) {
+            Some(chances) => format!("Hint: {cell}, hit chance {:.0}%.\n", chances[cell.index()] * 100.0),
+            None => format!("Hint: {cell}.\n"),
+        }
+    }
+
     /// Both boards as text.
     pub fn boards(&self) -> String {
         let mut text = String::from("Your shots at my fleet:\n");
@@ -318,6 +338,63 @@ pub fn parse_fleet(text: &str) -> Result<Fleet, String> {
         ships.push(Placement { kind, origin, orientation });
     }
     Fleet::new(&ships).map_err(|e| e.to_string())
+}
+
+/// Asks for the five ships one after another and shows the board as it
+/// fills. Returns `None` when the input ends or the person quits.
+pub fn read_fleet(mut input: impl BufRead, mut output: impl Write) -> std::io::Result<Option<Fleet>> {
+    writeln!(output, "Place your five ships. For each one enter its first cell and a direction:")?;
+    writeln!(output, "h runs to the right, v runs down. Example: A1 h. Ships may touch. q quits.")?;
+    let mut ships: Vec<Placement> = Vec::new();
+    let mut taken = 0u128;
+    let mut bytes = Vec::new();
+    while ships.len() < FLEET.len() {
+        let kind = FLEET[ships.len()];
+        write!(output, "{} ({} cells)> ", kind.name(), kind.len())?;
+        output.flush()?;
+        bytes.clear();
+        if input.read_until(b'\n', &mut bytes)? == 0 {
+            return Ok(None);
+        }
+        let line = String::from_utf8_lossy(&bytes).trim().to_ascii_lowercase();
+        if matches!(line.as_str(), "q" | "quit" | "exit") {
+            return Ok(None);
+        }
+        let mut words = line.split(|c: char| c.is_whitespace() || c == ':').filter(|w| !w.is_empty());
+        let (cell, dir, rest) = (words.next().and_then(Cell::parse), words.next(), words.next());
+        let orientation = match dir {
+            Some("h") => Some(Orientation::Horizontal),
+            Some("v") => Some(Orientation::Vertical),
+            _ => None,
+        };
+        let (Some(origin), Some(orientation), None) = (cell, orientation, rest) else {
+            writeln!(output, "! Enter a cell and h or v, like A1 h.")?;
+            continue;
+        };
+        let ship = Placement { kind, origin, orientation };
+        let Some(mask) = ship.mask() else {
+            writeln!(output, "! The {kind} leaves the board there.")?;
+            continue;
+        };
+        if mask & taken != 0 {
+            writeln!(output, "! The {kind} would lie on another ship there.")?;
+            continue;
+        }
+        taken |= mask;
+        ships.push(ship);
+        if ships.len() == FLEET.len() {
+            let fleet = Fleet::new(&ships).expect("each ship was checked");
+            write!(output, "{}", fleet_board(&fleet, &[]))?;
+            return Ok(Some(fleet));
+        }
+        // Show the ships placed so far.
+        let mut symbols = [b'.'; SIZE * SIZE];
+        for cell in Cell::all().filter(|c| taken & c.bit() != 0) {
+            symbols[cell.index()] = b'#';
+        }
+        write!(output, "{}", grid(&symbols))?;
+    }
+    unreachable!("the loop returns when the fleet is full")
 }
 
 /// Runs a game on a stream of lines until it ends, `q`, or the end of the input.

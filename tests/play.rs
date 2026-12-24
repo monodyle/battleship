@@ -622,3 +622,41 @@ fn the_bot_of_a_game_places_by_the_remembered_search() {
     }
     assert_eq!(fresh.fleet(), Some(&expected));
 }
+
+#[test]
+fn a_person_can_lay_the_fleet_out_step_by_step() {
+    use battleship::ui::play::read_fleet;
+    // Slips are refused with a reason, and the same ship is asked again.
+    let input = "A1 h\nA1 v\nJ1 h\nzz\nB2 h\nc3 V\nD4:h\nH10 h\n";
+    let mut out = Vec::new();
+    let fleet = read_fleet(input.as_bytes(), &mut out).unwrap().unwrap();
+    let expected = parse_fleet("carrier:A1:h,battleship:B2:h,cruiser:C3:v,submarine:D4:h,destroyer:H10:h").unwrap();
+    assert_eq!(fleet, expected);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("would lie on another ship"), "{text}");
+    assert!(text.contains("leaves the board"), "{text}");
+    assert!(text.contains("Enter a cell and h or v"), "{text}");
+    // Quitting or the end of the input gives no fleet.
+    assert_eq!(read_fleet("A1 h\nq\n".as_bytes(), Vec::new()).unwrap(), None);
+    assert_eq!(read_fleet("A1 h\n".as_bytes(), Vec::new()).unwrap(), None);
+}
+
+#[test]
+fn a_hint_uses_only_what_the_person_knows() {
+    let human = Human::OnScreen { board: TargetBoard::new(fleet(9)), fleet: fleet(9), chosen: false };
+    let (mut game, _) = Game::new(bot(3), human, false);
+    let text = game.handle("hint").unwrap();
+    // On an empty board the hint is the helper's opening, whatever the bot's fleet is.
+    assert!(text.starts_with("Hint: F5, hit chance 2"), "{text}");
+    assert_eq!(game.turn(), Turn::HumanShoots);
+    assert!(game.bot().incoming().is_empty(), "a hint is not a shot");
+    // After a hit the hint is a cell next to it.
+    let target = cells_of(&fleet(3))[0];
+    game.handle(&target.to_string()).unwrap();
+    let text = game.handle("hint").unwrap();
+    let cell = Cell::parse(text.trim_start_matches("Hint: ").split(',').next().unwrap()).unwrap();
+    assert!(target.neighbors().any(|n| n == cell), "{text}");
+    // On paper, while the bot waits for an answer, there is no hint.
+    let (mut game, _) = Game::new(bot(3), Human::OnPaper, true);
+    assert!(game.handle("hint").unwrap().starts_with('!'));
+}

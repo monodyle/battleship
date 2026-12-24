@@ -4,7 +4,7 @@ use crate::engine::{Fleet, TargetBoard};
 use crate::memory::Memory;
 use crate::strategy::{by_name, DEFAULT};
 use crate::habits::placement_weights;
-use crate::ui::play::{learning_bot, parse_fleet, run_loop, Game, Human};
+use crate::ui::play::{learning_bot, parse_fleet, read_fleet, run_loop, Game, Human};
 use std::io::{BufRead, Write};
 use rand::rngs::StdRng;
 use rand::{RngCore, SeedableRng};
@@ -18,13 +18,23 @@ pub fn run(mut args: Args) -> Result<(), String> {
     };
     let fleet_text = args.take_text("fleet")?;
     let paper = args.take_flag("paper")?;
+    let place = args.take_flag("place")?;
     let bot_first = args.take_flag("bot-first")?;
     let opponent = args.take_text("opponent")?;
     let memory_dir = args.take_text("memory-dir")?.unwrap_or_else(|| "battleship-memory".to_string());
     args.finish()?;
-    if paper && fleet_text.is_some() {
-        return Err("--paper and --fleet do not go together".to_string());
+    if u8::from(paper) + u8::from(place) + u8::from(fleet_text.is_some()) > 1 {
+        return Err("use only one of --paper, --place and --fleet".to_string());
     }
+    // The person lays the fleet out on the screen, before anything else.
+    let placed = if place {
+        match read_fleet(std::io::stdin().lock(), std::io::stdout()).map_err(|e| e.to_string())? {
+            Some(fleet) => Some(fleet),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
 
     // The memory of this opponent, if the person gave a name.
     let memory_file = match &opponent {
@@ -35,7 +45,7 @@ pub fn run(mut args: Args) -> Result<(), String> {
     // The remembered layouts are about fleets the person laid out. A fleet
     // that the program draws now has nothing to do with them. The
     // remembered search of the person counts in every game.
-    let persons_fleet = paper || fleet_text.is_some();
+    let persons_fleet = paper || placed.is_some() || fleet_text.is_some();
     let bot = match (&opponent, &memory_file, &strategy) {
         // The bot learns only when it plays its own strategy.
         (Some(name), Some(path), None) => {
@@ -45,7 +55,7 @@ pub fn run(mut args: Args) -> Result<(), String> {
             println!("Opponent {name}: I remember {}.", memory.summary());
             if !persons_fleet {
                 println!("The program draws your fleet at random this time, so I shoot as against a stranger.");
-                println!("Give your own fleet with --fleet or --paper, and I will use what I remember of your ships.");
+                println!("Give your own fleet with --place, --fleet or --paper, and I will use what I remember of your ships.");
             } else if placement_weights(&memory).is_some() {
                 println!("I see a habit in where you put your ships, and I will shoot there first.");
             } else if memory.layouts() > 0.0 {
@@ -70,9 +80,10 @@ pub fn run(mut args: Args) -> Result<(), String> {
     let human = if paper {
         Human::OnPaper
     } else {
-        let (fleet, chosen) = match fleet_text {
-            Some(text) => (parse_fleet(&text)?, true),
-            None => (Fleet::random(&mut rng), false),
+        let (fleet, chosen) = match (placed, fleet_text) {
+            (Some(fleet), _) => (fleet, true),
+            (None, Some(text)) => (parse_fleet(&text)?, true),
+            (None, None) => (Fleet::random(&mut rng), false),
         };
         Human::OnScreen { board: TargetBoard::new(fleet.clone()), fleet, chosen }
     };

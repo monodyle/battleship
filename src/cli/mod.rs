@@ -21,6 +21,7 @@ Commands:
             --fleet carrier:A1:h,battleship:B3:v,cruiser:D5:h,submarine:F7:v,destroyer:J1:v
                     (your ships: first cell, then h = to the right or v = down;
                      default: a random fleet)
+            --place (lay your ships out on the screen, one after another)
             --paper (keep your fleet on paper and answer the bot's shots yourself)
             --bot-first  --strategy NAME  --seed N
             --opponent NAME (remember this opponent: layouts and shots are
