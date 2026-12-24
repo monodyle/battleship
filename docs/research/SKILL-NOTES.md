@@ -157,3 +157,21 @@ Worked well:
 
 - "If a number surprises you, find the cause before you report it." The sub-agent built a judge with 20 times less noise and checked it against played games before it used it.
 - Set B once on frozen code, with the hash of the dump in the checkpoint. My run gave the same shot counts.
+
+## Project turn 18 / research turn 007: notice a change of habit (KEEP)
+
+Part used: "Turn process", the brief template, guard metric, "Verdict rules", trap 4.
+
+In the way:
+
+1. **A hypothesis with two parts gets one verdict.** The brief expected "the loss after the switch shrinks, and the new habit shows as a gain". The second came true (z = +13), the first did not (z = +2.3). The skill's rule looks at the primary metric only, so the turn is a KEEP, and the failed half lives in prose. Cost: none in time; the risk is that the Achievements log reads as "solved". I wrote the failed half into the log row and the roadmap. Wanted: the checkpoint template should ask "which part of the hypothesis did not hold".
+2. **The benchmark has one case of the thing that is measured.** `switcher` makes one kind of change. The candidate was built while looking at it, and set B has the same kind of change with other seeds. So the second seed set cannot catch a fit to the case. The skill's seed protocol guards against lucky seeds, not against a narrow test case. The sub-agent added log scores for three other changes on its own; they show a much smaller effect.
+3. **Running two sub-agents on one machine broke the load rule of the brief** (see turn 17, point 2). This sub-agent reported that it could not measure speed at a load under 1.0, and gave the numbers with that warning.
+
+Wrong verdict by the skill: none.
+
+Worked well:
+
+- "If you change a setting after a guard failed, list every setting that failed, with its numbers." Added after turn 16. The checkpoint has a table of the two failed settings.
+- "Say how you computed the standard error of the difference between the two versions." The sub-agent added a table to the `learn` command that prints the paired difference, so my check was one command.
+- The request for the course in blocks of 5 games. Without it the failed half would not be visible: the 25-game average looks like a full success.

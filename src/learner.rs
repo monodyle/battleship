@@ -2,7 +2,7 @@
 //! shoot and to place its ships.
 
 use crate::engine::{Cell, Fleet, Outcome};
-use crate::habits::placement_weights;
+use crate::habits::{placement_weights_with, CHANGE};
 use crate::hiding::{self, Hiding};
 use crate::memory::Memory;
 use crate::strategy::{Density, Mixing, Shooter};
@@ -20,16 +20,19 @@ pub struct LearnConfig {
     /// How much of the old counts is kept when a new game is recorded
     /// (1 = never forget).
     pub keep: f64,
+    /// The chance per game that the opponent changes the placing habit
+    /// (0 = old layouts lose their say only by `keep`).
+    pub change: f64,
     /// The random choices of the shooter, with and without a memory.
     pub mixing: Mixing,
 }
 
 impl LearnConfig {
     /// A bot that records but does not use what it recorded.
-    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0, mixing: Mixing::DEFAULT };
+    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0, change: 0.0, mixing: Mixing::DEFAULT };
     /// The settings the bot plays with. It forgets 2% per game: after a change
     /// of habits the old layouts then lose their say sooner.
-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98, mixing: Mixing::DEFAULT };
+    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98, change: CHANGE, mixing: Mixing::DEFAULT };
 }
 
 pub struct Learner {
@@ -45,7 +48,7 @@ impl Learner {
     /// The shooter for the next game against this opponent.
     pub fn shooter(&self, seed: u64) -> Box<dyn Shooter> {
         if self.config.use_layouts {
-            if let Some(weights) = placement_weights(&self.memory) {
+            if let Some(weights) = placement_weights_with(&self.memory, self.config.change) {
                 return Box::new(Density::with_weights(weights).mixed(self.config.mixing, seed));
             }
         }

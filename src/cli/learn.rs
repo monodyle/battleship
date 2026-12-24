@@ -1,6 +1,6 @@
 use super::Args;
 use crate::hiding::Score;
-use crate::learnbench::{mean_se, run, SeriesResult};
+use crate::learnbench::{mean_se, run_arms, SeriesResult};
 use crate::learner::LearnConfig;
 use crate::strategy::Mixing;
 use crate::opponent::{KINDS, SWITCH_AT};
@@ -26,6 +26,9 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
     };
     let mut with = LearnConfig::ON;
     with.keep = args.take("keep", with.keep)?;
+    with.change = args.take("change", with.change)?;
+    let versus: Option<f64> = args.take_text("versus-change")?.map(|v| v.parse().map_err(|_| format!("--versus-change: cannot read {v:?}"))).transpose()?;
+    let block: usize = args.take("blocks", 0)?;
     if args.take_flag("no-layouts")? {
         with.use_layouts = false;
     }
@@ -47,6 +50,9 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
     }
     if !(0.0..=1.0).contains(&with.keep) {
         return Err("--keep must be a number from 0 to 1".to_string());
+    }
+    if !(0.0..=0.5).contains(&with.change) || versus.is_some_and(|c| !(0.0..=0.5).contains(&c)) {
+        return Err("--change and --versus-change must be numbers from 0 to 0.5".to_string());
     }
     if names.iter().any(|n| n == "switcher") && games <= SWITCH_AT {
         return Err(format!("the switcher changes habits after {SWITCH_AT} games: use --games above {SWITCH_AT} or leave it out"));
@@ -71,20 +77,59 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
     );
     let mut rows = Vec::new();
     for name in &names {
-        let pairs = run(name, base_seed, series, games, with, threads).expect("the name was checked");
+        let off = LearnConfig { mixing: with.mixing, ..LearnConfig::OFF };
+        let mut before = Vec::new();
+        let pairs: Vec<(SeriesResult, SeriesResult)> = match versus {
+            None => run_arms(name, base_seed, series, games, [off, with], threads).expect("the name was checked").into_iter().map(|[a, b]| (a, b)).collect(),
+            Some(change) => {
+                let old = LearnConfig { change, ..with };
+                let arms = run_arms(name, base_seed, series, games, [off, old, with], threads).expect("the name was checked");
+                arms.into_iter().map(|[a, old, b]| { before.push((a.clone(), old)); (a, b) }).collect()
+            }
+        };
         let row = summary(&pairs, 0, games);
         println!("{:<11} {}", name, row);
-        rows.push((name.clone(), pairs));
+        rows.push((name.clone(), pairs, before));
     }
     let half = games / 2;
     println!("\nSecond half of each series only (games {} to {games}), where the memory is fuller.", half + 1);
     if names.iter().any(|n| n == "switcher") {
         println!("The switcher changes habits after game {SWITCH_AT}: from then on the memory holds the old habit.");
     }
-    for (name, pairs) in &rows {
+    for (name, pairs, _) in &rows {
         println!("{:<11} {}", name, summary(pairs, half, games));
     }
+    let blocks: Vec<(usize, usize)> = if block == 0 { Vec::new() } else { (0..games).step_by(block).map(|from| (from, (from + block).min(games))).collect() };
+    if let Some(change) = versus {
+        println!("\nGain in bot shots: before (--change {change}) -> after (--change {}).", with.change);
+        println!("The difference is taken series by series (same seeds); its error is over the series.");
+        for (name, pairs, before) in &rows {
+            for &(from, to) in [(0, games), (half, games)].iter().chain(&blocks) {
+                let (was, is) = (gains(before, from, to), gains(pairs, from, to));
+                let (diff, se) = mean_se(&is.iter().zip(&was).map(|(a, b)| a - b).collect::<Vec<_>>());
+                let z = if se > 0.0 { diff / se } else { 0.0 };
+                println!(
+                    "{:<11} games {:>3} to {:>3} {:>+8.3} -> {:>+8.3}  difference {:>+7.3} +-{:<6.3} z {:>+6.1}",
+                    name, from + 1, to, mean_se(&was).0 + 0.0, mean_se(&is).0 + 0.0, diff + 0.0, se, z + 0.0
+                );
+            }
+        }
+    } else if block > 0 {
+        println!("\nGain in bot shots in blocks of {block} games.");
+        for (name, pairs, _) in &rows {
+            for &(from, to) in &blocks {
+                let (gain, se) = mean_se(&gains(pairs, from, to));
+                println!("{:<11} games {:>3} to {:>3} {:>+8.2} +-{:<6.2}", name, from + 1, to, gain + 0.0, se);
+            }
+        }
+    }
     Ok(())
+}
+
+/// The gain in bot shots per game over some games, for each series.
+fn gains(pairs: &[(SeriesResult, SeriesResult)], from: usize, to: usize) -> Vec<f64> {
+    let sum = |r: &SeriesResult| r.bot_shots[from..to].iter().sum::<usize>() as f64;
+    pairs.iter().map(|(off, on)| (sum(off) - sum(on)) / (to - from) as f64).collect()
 }
 
 fn summary(pairs: &[(SeriesResult, SeriesResult)], from: usize, to: usize) -> String {

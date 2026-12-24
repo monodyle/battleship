@@ -128,6 +128,9 @@ Turn 000 is the baseline of the untouched project.
 - Turn 006: a margin matters most with few layouts. With 1,024 layouts, playouts from shot 0 and no margin, another cell than `density` was shot in 97% of the hunting shots before shot 15, and the gain was gone (+0.11 +-0.09 judged, 100 games, reviewer). With the kept settings (2,048 layouts, from shot 10) a margin of 0 still gives -0.33 +-0.05, against about -0.40 with the margin of 1.5.
 - Turn 006: a low-noise judge for shooting changes. The gain of a shooter over `density` is the sum over its moves of what each move saves when `density` plays on; each term is estimated on fresh layouts. Standard error 0.02 at 300 games, against 0.4 for played games. Checked against 3,000 played games (-0.50 +-0.12 played, -0.37 judged). Command: `battleship playout`.
 - Turn 006: speed. p95 per move 49 ms (sub-agent, set A) and 60 ms (my run, set B) on one thread; single moves up to 0.3 s. On a busy machine the p95 doubles.
+- Turn 007: a test for a change of habit over the last 100 layouts (two habits against one, on 5 broad waves of the map) lets the bot learn a reversed habit from about 6 games after the switch. Gain against `switcher` in games 26 to 50: -0.15 -> +0.94 (set A), -0.12 -> +0.98 (set B). Steady habits: unchanged within 0.01 shots. `none`: -0.01 / -0.03.
+- Turn 007: the first 5 games after a switch cannot be saved this way (-0.61 -> -0.45 on set B). Reacting sooner (first belief 10% in place of 5%, or a doubt stage) costs steady `edges` more than it gives.
+- Turn 007: a test that fits all 24 numbers of the map did not see a full reversal for about 20 games; every fitted number costs evidence. Counting old layouts a little less at every doubt costs steady habits; a clear decision does not.
 
 ## Final report (required deliverable)
 
@@ -144,3 +147,4 @@ On completion: self-contained HTML at `docs/research/battleship/report/index.htm
 | 004 | learning | place the fleet where the remembered search of the opponent comes last (best of 20 layouts, gated by a test for a pattern) | gain 0 | `scanner` +6.14 / +6.19 shots for the opponent (A / B), `density` +5.56 / +5.62, random searchers 0.00 | KEEP |
 | 005 | learning | `density-mixed` as the default: random choice among near-best cells while hunting | 49.67 (A) / 49.55 (B) shots against `learner` | 44.54 (A) / 44.40 (B); uniform layouts +0.07 to +0.12 shots | KEEP |
 | 006 | strength | `playout`: play fitting layouts to the end with `density` for the best few cells | 44.06 (A) / 44.27 (B) | 43.72 (A) / 43.92 (B); p95 per move 49 to 60 ms | KEEP (in the list; default unchanged) |
+| 007 | learning | test for a change of the placing habit; after a change only the layouts since then count | `switcher` games 26 to 50: -0.15 (A) / -0.12 (B) | +0.94 (A) / +0.98 (B); steady habits unchanged | KEEP |

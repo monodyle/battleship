@@ -39,6 +39,9 @@ Commands:
             --series N (default 200)  --games N per series (default 50)  --set A|B
             --opponents a,b,c (default all)  --threads N
             --keep X (share of old counts kept per game, default 0.98)
+            --change X (chance per game that the opponent changes the placing habit, default 0.05)
+            --blocks N (also print the gain in bot shots per N games)
+            --versus-change X (also compare with another --change; 0 = as before turn 007)
             --no-layouts / --no-shots (switch one use of the memory off)
             --draws N  --score cells|ships|last|replay|replay-any  --jitter X  --gate X
                     (how the bot places its ships, see src/hiding.rs)

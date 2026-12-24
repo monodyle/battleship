@@ -256,3 +256,61 @@ fn the_summary_is_short_after_fading() {
     }
     assert_eq!(memory.summary(), "2.9 layouts (2.9 ship by ship) and the shots of 0 games (older games count less)");
 }
+
+#[test]
+fn a_version_1_file_still_loads() {
+    // Written out by hand, as the program before turn 007 saved one game.
+    let row = |cells: &str, value: &str| {
+        let words: Vec<&str> = Cell::all().map(|x| if cells.split(' ').any(|name| c(name) == x) { value } else { "0" }).collect();
+        words.join(" ")
+    };
+    let lines = [
+        "battleship memory 1".to_string(),
+        "layouts 0.98".to_string(),
+        format!("ship_cells {}", row("A1 B1 C1 D1 E1 A2 B2 C2 D2 A3 B3 C3 A4 B4 C4 A5 B5", "0.98")),
+        "full_layouts 0.98".to_string(),
+        "spot carrier A1 h 0.98".to_string(),
+        "spot battleship A2 h 0.98".to_string(),
+        "spot cruiser A3 h 0.98".to_string(),
+        "spot submarine A4 h 0.98".to_string(),
+        "spot destroyer A5 h 0.98".to_string(),
+        "shot_games 1".to_string(),
+        format!("search_rank {}", row("J10", "1")),
+        format!("search_seen {}", row("J10", "1")),
+    ];
+    let text = lines.join("\n") + "\n";
+    let mut memory = Memory::from_text(&text).unwrap();
+    assert_eq!((memory.layouts(), memory.full_layouts(), memory.shot_games()), (0.98, 0.98, 1.0));
+    assert_eq!(memory.spot_count(ShipKind::Cruiser, (c("A3"), Orientation::Horizontal)), 0.98);
+    assert_eq!(memory.mean_search_rank(c("J10")), Some(1.0));
+    assert!(memory.recent().is_empty());
+    // It is saved as version 2, and new games add single layouts.
+    memory.record_layout(&parse_fleet(STACKED).unwrap());
+    assert!(memory.to_text().starts_with("battleship memory 2\n"));
+    assert_eq!(memory.recent().len(), 1);
+    assert_eq!(Memory::from_text(&memory.to_text()).unwrap(), memory);
+    // Version 1 never had single layouts.
+    assert!(Memory::from_text(&format!("{text}recent 0.5 A1:h A2:h A3:h A4:h A5:h\n")).is_err());
+}
+
+#[test]
+fn single_layouts_that_do_not_fit_are_refused() {
+    let fleet = parse_fleet(STACKED).unwrap();
+    let mut memory = Memory::new();
+    memory.record_layout(&fleet);
+    memory.record_ship_cells(fleet.occupied());
+    let text = memory.to_text();
+    let bad = |from: &str, to: &str| {
+        assert!(text.contains(from), "{from:?} in {text}");
+        Memory::from_text(&text.replace(from, to)).unwrap_err()
+    };
+    assert!(bad("recent 1 A1:h", "recent 1 J10:h").contains("leaves the board"));
+    assert!(bad("recent 1 A1:h", "recent 1 A1:x").contains("bad direction"));
+    assert!(bad("recent 1 A1:h", "recent 1 A1").contains("bad ship"));
+    assert!(bad("recent 1 A1:h", "recent -1 A1:h").contains("bad number"));
+    assert!(bad("recent 1 A1:h", "recent 9 A1:h").contains("not part of the counts"));
+    assert!(bad("recent 1 A1:h", "recent 1 F1:h").contains("not part of the counts"));
+    assert!(bad("recent 1 A1:h", "recent 1 A2:h").contains("17 cells"));
+    assert!(bad("recent_cells 1 A1 ", "recent_cells 1 ").contains("17 cells"));
+    assert!(bad("recent 1 A1:h A2:h", "recent 1 A1:h").contains("unknown line"));
+}

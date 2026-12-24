@@ -104,11 +104,20 @@ pub fn play_series_against(kind: &str, base_seed: u64, series: usize, games: usi
 /// The rule for the random choices of the shooter (`with.mixing`) holds for
 /// both arms and for the opponent that learns: all of them are the same bot.
 pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnConfig, threads: usize) -> Option<Vec<(SeriesResult, SeriesResult)>> {
-    Opponent::new(kind, 0)?;
     let off = LearnConfig { mixing: with.mixing, ..LearnConfig::OFF };
+    let arms = run_arms(kind, base_seed, series, games, [off, with], threads)?;
+    Some(arms.into_iter().map(|[off, on]| (off, on)).collect())
+}
+
+/// Any number of arms of many series, from the same seeds. The opponent that
+/// learns is the same in all arms: it has the settings the bot plays with,
+/// and the rule for the random choices of the last arm.
+pub fn run_arms<const N: usize>(kind: &str, base_seed: u64, series: usize, games: usize, arms: [LearnConfig; N], threads: usize) -> Option<Vec<[SeriesResult; N]>> {
+    Opponent::new(kind, 0)?;
+    let with = arms[N - 1];
     let rival = LearnConfig { mixing: with.mixing, ..LearnConfig::ON };
     let threads = threads.clamp(1, series.max(1));
-    let mut out: Vec<Option<(SeriesResult, SeriesResult)>> = vec![None; series];
+    let mut out: Vec<Option<[SeriesResult; N]>> = vec![None; series];
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
@@ -116,17 +125,15 @@ pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnC
                     (t..series)
                         .step_by(threads)
                         .map(|s| {
-                            let without = play_series_against(kind, base_seed, s, games, off, rival).expect("known kind");
-                            let on = play_series_against(kind, base_seed, s, games, with, rival).expect("known kind");
-                            (s, (without, on))
+                            (s, arms.map(|arm| play_series_against(kind, base_seed, s, games, arm, rival).expect("known kind")))
                         })
                         .collect::<Vec<_>>()
                 })
             })
             .collect();
         for handle in handles {
-            for (s, pair) in handle.join().expect("a benchmark thread panicked") {
-                out[s] = Some(pair);
+            for (s, results) in handle.join().expect("a benchmark thread panicked") {
+                out[s] = Some(results);
             }
         }
     });

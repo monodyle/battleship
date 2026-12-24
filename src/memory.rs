@@ -1,7 +1,8 @@
 //! What the bot remembers about one opponent between games: where the
 //! opponent puts ships, and where the opponent shoots first.
 //!
-//! The memory holds counts only. It is saved as a small text file, one file
+//! The memory holds counts over all games, and the last layouts one by one,
+//! so that a change of habits can be seen. It is saved as a small text file, one file
 //! per opponent, so that a person can read and delete it.
 
 use crate::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, CELLS, FLEET};
@@ -11,6 +12,23 @@ use std::path::Path;
 
 /// One way to put a ship: its first cell and its direction.
 pub type Spot = (Cell, Orientation);
+
+/// How many of the last layouts are kept one by one. A change of habit can be
+/// seen as long as it lies among them. After 100 games the ones before it have
+/// faded to an eighth (with 2% per game), so they can do little harm.
+pub const RECENT: usize = 100;
+
+/// One of the last layouts of the opponent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recent {
+    /// How much this game still counts. It fades like the counts, which
+    /// include this game with the same weight.
+    pub weight: f64,
+    /// The 17 ship cells.
+    pub cells: u128,
+    /// The spot of each ship in `FLEET` order, when the layout was shown.
+    pub spots: Option<[Spot; 5]>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Memory {
@@ -23,6 +41,8 @@ pub struct Memory {
     full_layouts: f64,
     /// How often each ship lay at each spot, in those games.
     spots: [BTreeMap<Spot, f64>; 5],
+    /// The last layouts, the oldest first, at most `RECENT`.
+    recent: Vec<Recent>,
     /// Games in which the shots of the opponent were seen.
     shot_games: f64,
     /// For each cell, the sum of its places in the opponent's search order
@@ -39,6 +59,7 @@ impl Default for Memory {
             ship_cells: [0.0; CELLS],
             full_layouts: 0.0,
             spots: Default::default(),
+            recent: Vec::new(),
             shot_games: 0.0,
             search_rank: [0.0; CELLS],
             search_seen: [0.0; CELLS],
@@ -112,6 +133,8 @@ impl Memory {
             map.values_mut().for_each(|c| *c *= keep);
             map.retain(|_, c| *c > 1e-6);
         }
+        self.recent.iter_mut().for_each(|game| game.weight *= keep);
+        self.recent.retain(|game| game.weight > 1e-6);
     }
 
     /// Fades what is known of the opponent's shots only.
@@ -124,10 +147,15 @@ impl Memory {
 
     /// Records the layout of the opponent, shown at the end of a game.
     pub fn record_layout(&mut self, fleet: &Fleet) {
-        self.record_ship_cells(fleet.occupied());
+        let ships = fleet.placements();
+        let spots = FLEET.map(|kind| {
+            let ship = ships.iter().find(|p| p.kind == kind).expect("a fleet has every ship");
+            (ship.origin, ship.orientation)
+        });
+        self.record(fleet.occupied(), Some(spots));
         self.full_layouts += 1.0;
-        for p in fleet.placements() {
-            *self.spots[p.kind.index()].entry((p.origin, p.orientation)).or_insert(0.0) += 1.0;
+        for (map, spot) in self.spots.iter_mut().zip(spots) {
+            *map.entry(spot).or_insert(0.0) += 1.0;
         }
     }
 
@@ -141,9 +169,17 @@ impl Memory {
         if cells.count_ones() != 17 {
             return;
         }
+        self.record(cells, None);
+    }
+
+    fn record(&mut self, cells: u128, spots: Option<[Spot; 5]>) {
         self.layouts += 1.0;
         for cell in Cell::all().filter(|c| cells & c.bit() != 0) {
             self.ship_cells[cell.index()] += 1.0;
+        }
+        self.recent.push(Recent { weight: 1.0, cells, spots });
+        if self.recent.len() > RECENT {
+            self.recent.remove(0);
         }
     }
 
@@ -186,6 +222,11 @@ impl Memory {
         self.spots[kind.index()].get(&spot).copied().unwrap_or(0.0)
     }
 
+    /// The last layouts, the oldest first. The counts include them.
+    pub fn recent(&self) -> &[Recent] {
+        &self.recent
+    }
+
     /// The mean place of this cell in the search of the opponent, or `None`
     /// when no game says anything about it.
     pub fn mean_search_rank(&self, cell: Cell) -> Option<f64> {
@@ -201,16 +242,29 @@ impl Memory {
 
     /// The memory as text.
     pub fn to_text(&self) -> String {
-        let mut out = String::from("battleship memory 1\n");
+        let mut out = String::from("battleship memory 2\n");
         let row = |values: &[f64]| values.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(" ");
         writeln!(out, "layouts {}", self.layouts).unwrap();
         writeln!(out, "ship_cells {}", row(&self.ship_cells)).unwrap();
         writeln!(out, "full_layouts {}", self.full_layouts).unwrap();
+        let letter = |orientation| if orientation == Orientation::Horizontal { 'h' } else { 'v' };
         for kind in FLEET {
             for (&(cell, orientation), count) in &self.spots[kind.index()] {
-                let dir = if orientation == Orientation::Horizontal { 'h' } else { 'v' };
-                writeln!(out, "spot {kind} {cell} {dir} {count}").unwrap();
+                writeln!(out, "spot {kind} {cell} {} {count}", letter(orientation)).unwrap();
             }
+        }
+        for game in &self.recent {
+            match &game.spots {
+                Some(spots) => {
+                    write!(out, "recent {}", game.weight).unwrap();
+                    spots.iter().for_each(|&(cell, o)| write!(out, " {cell}:{}", letter(o)).unwrap());
+                }
+                None => {
+                    write!(out, "recent_cells {}", game.weight).unwrap();
+                    Cell::all().filter(|c| game.cells & c.bit() != 0).for_each(|c| write!(out, " {c}").unwrap());
+                }
+            }
+            out.push('\n');
         }
         writeln!(out, "shot_games {}", self.shot_games).unwrap();
         writeln!(out, "search_rank {}", row(&self.search_rank)).unwrap();
@@ -220,14 +274,19 @@ impl Memory {
 
     /// Reads a memory from text. Says which line is wrong.
     ///
+    /// Version 1 has no `recent` lines. Such a file loads with its counts
+    /// and without single layouts; the next games add them.
+    ///
     /// Every fixed line must be there exactly once, each spot must fit on
     /// the board, and the counts must agree with each other. A file that was
     /// cut off or edited badly is refused and not silently repaired.
     pub fn from_text(text: &str) -> Result<Memory, String> {
         let mut lines = text.lines();
-        if lines.next() != Some("battleship memory 1") {
-            return Err("not a battleship memory file (version 1)".to_string());
-        }
+        let version = match lines.next() {
+            Some("battleship memory 1") => 1,
+            Some("battleship memory 2") => 2,
+            _ => return Err("not a battleship memory file (version 1 or 2)".to_string()),
+        };
         let mut memory = Memory::new();
         let start = |line: &str| line.chars().take(20).collect::<String>();
         let number = |word: &str, line: &str| -> Result<f64, String> {
@@ -245,6 +304,11 @@ impl Memory {
                 *slot = number(word, line)?;
             }
             Ok(out)
+        };
+        let direction = |word: &str, line: &str| match word {
+            "h" => Ok(Orientation::Horizontal),
+            "v" => Ok(Orientation::Vertical),
+            _ => Err(format!("bad direction in {line:?}")),
         };
         const FIXED: [&str; 6] = ["layouts", "ship_cells", "full_layouts", "shot_games", "search_rank", "search_seen"];
         let mut seen = [false; 6];
@@ -265,11 +329,7 @@ impl Memory {
                 ["spot", kind, cell, dir, count] => {
                     let kind = FLEET.into_iter().find(|k| k.name() == kind).ok_or(format!("bad ship in {line:?}"))?;
                     let origin = Cell::parse(cell).ok_or(format!("bad cell in {line:?}"))?;
-                    let orientation = match dir {
-                        "h" => Orientation::Horizontal,
-                        "v" => Orientation::Vertical,
-                        _ => return Err(format!("bad direction in {line:?}")),
-                    };
+                    let orientation = direction(dir, line)?;
                     if (Placement { kind, origin, orientation }).mask().is_none() {
                         return Err(format!("the ship leaves the board in {line:?}"));
                     }
@@ -277,6 +337,24 @@ impl Memory {
                     if memory.spots[kind.index()].insert((origin, orientation), count).is_some() {
                         return Err(format!("the spot is there twice: {line:?}"));
                     }
+                }
+                ["recent", weight, ref ships @ ..] if version == 2 && ships.len() == 5 => {
+                    let mut spots = [(Cell::parse("A1").expect("a cell"), Orientation::Horizontal); 5];
+                    let mut cells = 0u128;
+                    for ((spot, kind), word) in spots.iter_mut().zip(FLEET).zip(ships) {
+                        let (cell, dir) = word.split_once(':').ok_or(format!("bad ship in {line:?}"))?;
+                        *spot = (Cell::parse(cell).ok_or(format!("bad cell in {line:?}"))?, direction(dir, line)?);
+                        let mask = Placement { kind, origin: spot.0, orientation: spot.1 }.mask();
+                        cells |= mask.ok_or(format!("the ship leaves the board in {line:?}"))?;
+                    }
+                    memory.recent.push(Recent { weight: number(weight, line)?, cells, spots: Some(spots) });
+                }
+                ["recent_cells", weight, ref words @ ..] if version == 2 => {
+                    let mut cells = 0u128;
+                    for word in words {
+                        cells |= Cell::parse(word).ok_or(format!("bad cell in {line:?}"))?.bit();
+                    }
+                    memory.recent.push(Recent { weight: number(weight, line)?, cells, spots: None });
                 }
                 _ => return Err(format!("unknown line starting {:?}", start(line))),
             }
@@ -297,6 +375,30 @@ impl Memory {
         }
         if memory.full_layouts > memory.layouts + 1e-6 {
             return Err("full_layouts is larger than layouts".to_string());
+        }
+        // The counts include the last layouts, so they cannot be smaller.
+        if memory.recent.len() > RECENT {
+            return Err(format!("more than {RECENT} recent layouts"));
+        }
+        if memory.recent.iter().any(|game| game.cells.count_ones() != 17) {
+            return Err("a recent layout does not have 17 cells".to_string());
+        }
+        let mut rest = memory.clone();
+        let mut lowest = 0.0f64;
+        for game in &memory.recent {
+            rest.layouts -= game.weight;
+            for cell in Cell::all().filter(|c| game.cells & c.bit() != 0) {
+                rest.ship_cells[cell.index()] -= game.weight;
+            }
+            for (map, spot) in rest.spots.iter_mut().zip(game.spots.iter().flatten()) {
+                *map.entry(*spot).or_insert(0.0) -= game.weight;
+            }
+        }
+        for left in rest.ship_cells.iter().chain(rest.spots.iter().flat_map(|m| m.values())).chain([&rest.layouts]) {
+            lowest = lowest.min(*left);
+        }
+        if lowest < -1e-6 * (1.0 + memory.layouts) {
+            return Err("the recent layouts are not part of the counts".to_string());
         }
         Ok(memory)
     }
