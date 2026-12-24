@@ -22,7 +22,7 @@ The user asked for a run without questions, so the orchestrator filled every fie
 
 - Topic: strength of the shooting strategy.
 - Goal / primary metric: mean shots to sink the fleet over 10,000 games of seed set A, lower is better. Also report the median, the p95, the mean of the worst 5%, and the win rate against the reference.
-- Status: turn 001 kept. Next: turn 002.
+- Status: turn 001 kept, turn 002 discarded. The topic changes to learning with turn 003, see "Topic 2" below.
 - Turn budget: 20 project turns, see `../ROADMAP.md` for the count.
 - Constants (fixed for every turn): release build (`cargo build --release`), `bench --games 10000`, set A to choose, set B to confirm, 4 threads for strength, `--threads 1` for speed, machine with 4 cores and 15 GB RAM.
 - Seed/input protocol: the boards come from fixed seeds, and the benchmark has no cache, so every run plays every game. The benchmark is deterministic: the same command gives the same shot counts. A repeat run therefore measures nothing new about strength. The check against luck is the second seed set.
@@ -33,8 +33,18 @@ The user asked for a run without questions, so the orchestrator filled every fie
   4. Speed: p95 of the time for one move is under 100 ms in every phase (`shots 1-15`, `16-40`, `41+`), measured with `--threads 1`.
 - Noise band: for strength, the paired standard error of the game-by-game difference on the same boards, printed by the benchmark. KEEP needs a gain of more than 3 standard errors on set A and more than 2 on set B, with the same sign. Inside that = tie = discard. For speed, the band comes from the repeat runs of turn 000.
 - Canonical baseline (turn 000), 10,000 games: `random` 95.36 (set A) / 95.37 (set B); `hunt` 66.33 / 65.95; `hunt-parity` 61.06 / 61.16. All p95 move times under 0.002 ms. The benchmark repeats byte for byte, with any thread count. Paired standard error of `hunt-parity` against `hunt`: 0.13 shots.
-- Current kept state: strategies `random`, `hunt`, `hunt-parity`, `density`. Reference to beat: `density`, 44.06 shots on set A and 44.27 on set B at 10,000 games (44.28 on set A at 400,000 games).
+- Current kept state: strategies `random`, `hunt`, `hunt-parity`, `density`. `posterior` (turn 002) is in the list for the record, and is not the default. Reference to beat: `density`, 44.06 shots on set A and 44.27 on set B at 10,000 games (44.28 on set A at 400,000 games).
 - Baseline artifacts kept on main: `docs/research/battleship/baseline/`.
+
+## Topic 2: learning (from turn 003)
+
+- Topic: what the memory of one opponent is worth over a series of games.
+- Primary metric: gain in shots the bot needs, memory used against memory ignored, over series of 50 games from the same seeds. Command: `./target/release/battleship learn --set A --series 400`. Higher is better.
+- Opponents with a placing habit, which the shooting can learn: `edges`, `centre`, `corner`, `favourites`. Opponents with a shooting habit, which the placement can learn: `scanner`, and in part every searcher.
+- Keep rule: the mean gain over the opponents with the habit in question is above 0 by more than 3 standard errors on set A and more than 2 on set B, and no single one is below 0 by more than 2 standard errors.
+- Guards: against opponents without the habit (`none` first of all) the gain is not below -0.10 shots (or -0.5 points of win rate for placement); against `switcher` the gain over the whole series is not below -0.10 shots; tests pass; no illegal shots; p95 per move under 100 ms; the plain `bench` numbers do not move.
+- Baseline (turn 8 of the project, 400 series, set A), shots of the bot without memory: `none` 44.37, `edges` 46.14, `centre` 42.50, `corner` 44.65, `favourites` 44.39, `scanner` 44.34, `density` 44.26, `switcher` 44.27. The searchers need about 55 shots against the bot; the bot wins about 81% of the games against them and 50% against `density`.
+- The benchmark is deterministic. The standard error is taken over series.
 
 ## Roles
 
@@ -97,6 +107,9 @@ Turn 000 is the baseline of the untouched project.
 - Turn 001: counting placements ship by ship (`density`) saves 17 shots against `hunt-parity`. The weight for a crossed open hit has a flat best range from 5 to 8. At weights 5 to 8 the tie-breaks tried differ by about 0.05 shots; at weight 3 by about 1 shot, and "nearest to the edge" cost 0.27 shots at weight 100. With the rule "a sunk ship lies on cells hit before its sinking shot", no position in 10,000 games left the cells of a sunk ship unclear.
 - Turn 001: of the 27 misses per game of `density`, 21.6 come while hunting with no open hit, and 8 of those with one ship afloat. A better count of layouts cannot help in that last phase.
 - Review of turn 001: `density` can shoot a cell that no ship can hold. Example: only the carrier is afloat, A1 is an open hit, and the misses leave A1-E1 as its only place; `density` answers E6, because placements that miss the hit still count. The shot is legal and the cost in the benchmark is small, but it is wrong advice in the battle helper. A count of full layouts (turn 002) removes this.
+- Turn 002: shooting the cell with the highest share of the full layouts (`posterior`, exact count or 2,000 drawn layouts) needs 0.2 to 0.3 shots more than `density` (set A +0.299 +-0.104, set B +0.203 +-0.103; a variant with 500 draws over 40,000 games of set A: +0.213 +-0.052). The shares are right (checked against a brute force). In the 500-draw run, exact shares finish a found ship 0.8 shots sooner, and the hunt then takes 0.9 shots longer. Six changes of the score (ship weights, entropy of the answer) did not help. Greedy shooting on exact shares did not beat greedy shooting on the `density` counts; the cause is open. The 500-draw run, the hunting/finishing split and the probes were made with trial programs that are not in the repo, so they cannot be re-run from it.
+- Turn 002: for the last ship, the best order found by a beam search (not proven optimal) reaches the first hit after 9.25 shots against 9.34 for greedy, on 384 positions; no standard error was computed. Not worth a turn.
+- Turn 002: drawn shares break exact ties by noise. Cells within 0.005 of the best share must count as tied, or the tie rule is lost.
 
 ## Final report (required deliverable)
 
@@ -108,3 +121,4 @@ On completion: self-contained HTML at `docs/research/battleship/report/index.htm
 |------|-------|-------------------|--------|-------|---------|
 | 000 | strength | baseline, no code change | - | `hunt-parity` 61.06 (A) / 61.16 (B) | baseline |
 | 001 | strength | `density`: count the placements of each ship afloat, weight 6 per crossed open hit | 61.06 (A) / 61.16 (B) | 44.06 (A) / 44.27 (B) | KEEP |
+| 002 | strength | `posterior`: shoot the highest share of the full layouts that fit the answers | 44.06 (A) / 44.27 (B) | 44.36 (A) / 44.48 (B) | DISCARD (code kept for the helper and the learning, not as default) |

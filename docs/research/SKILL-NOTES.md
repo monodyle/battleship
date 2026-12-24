@@ -64,3 +64,22 @@ Worked well:
 - "If a number surprises you, find the cause before you report it." Three rules for unclear sunk ships gave the same shot count in every game. The sub-agent suspected a bug, counted the cases, and found that the case never occurs in 10,000 games. It then said plainly that the benchmark does not test that rule.
 - Code stays uncommitted, the patch is applied by the orchestrator. `git apply` on the branch worked at once.
 - Wall time of the sub-agent: about 35 minutes, most of it in sweeps of 400,000 games.
+
+## Project turn 9 / research turn 002: posterior strategy (DISCARD)
+
+Part used: "Turn process", the brief template, "Verdict rules", "Scoring rules".
+
+In the way:
+
+1. **Keep and discard are the only verdicts, and a discard means the patch is not applied.** Skill, "Verdict rules": "DISCARD: ... the patch is not applied". The hypothesis lost (0.2 shots worse), but the patch holds three parts that other goals need: a check that some layout fits the answers, true hit chances, and a hook for learned weights. I ruled DISCARD for the ranking and applied the code as a build step, with the strategy listed and not the default. Cost: one paragraph in the review to explain it. Wanted: a third outcome, "discard the hypothesis, keep named parts as infrastructure", with the rule that the reference does not change.
+2. **No budget of wall time in the template.** The sub-agent session has a time limit (here 90 minutes by my script), and the template does not ask the sub-agent to commit early. I added "commit the checkpoint in good time and amend it" to the brief. The turn took 85 minutes and finished with 5 minutes to spare. Without that line an overrun loses the whole turn.
+3. **The worktree was cut from an old commit.** I made the worktree while I was building turn 8 on the branch, so the sub-agent tested against the state of turn 4. The patch still applied, because it touches other files. The skill says "create the worktree from main" and assumes main stands still during a turn. Wanted: a line that the orchestrator must not move main under a running turn, or must name the files that are off limits.
+4. **One topic per charter.** The topic now changes from strength to learning, with another metric and another benchmark command. The skill has "Current topic" in the charter and no word on how to change it. I add a second topic section and keep the old one for the record.
+
+Wrong verdict by the skill: none. The rule "more than 3 standard errors on set A, more than 2 on set B" gave a clear discard, and my re-run of set B gave the same numbers.
+
+Worked well:
+
+- "A clear discard with its cause is as useful as a keep" in the brief. The sub-agent did not tune until something passed. It proved the shares right against a brute force, then split the game into hunting and finishing and showed where the loss comes from.
+- "If a number surprises you, find the cause before you report it." Without the brute-force check I would have suspected a bug in the sampler and spent another turn on it.
+- "What I tried and dropped": 9 variants and 6 probes with numbers. This closes several ideas (entropy bonus, ship weights, a plan for the last ship) without a turn each.

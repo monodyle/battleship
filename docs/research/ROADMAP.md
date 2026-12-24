@@ -5,16 +5,18 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 
 ## Open, ranked
 
-1. **Posterior over whole layouts.** Count or sample layouts that agree with every hit, miss, and sunk ship. C. Liam Brown's calculator does this.
-2. **Use the memory**: a prior for shooting, and ship placement away from the opponent's early shots. Measure the gain and the guards.
-3. Speed of one move at p95, in each phase of the game.
-4. Ship placement of the bot against a strong shooter.
+1. **Use the memory when shooting**: weigh the places of each ship by where this opponent put it before. Measure the gain with `battleship learn`, and the guards (no habit, changed habit).
+2. **Use the memory when placing ships**: keep the fleet off the cells the opponent searches first.
+3. **Helper**: warn when the answers fit no layout (`some_layout_fits`), show the hit chance and the next best cells, mark sunk ships.
+4. **Random choice among near-equal cells** in real games, so a person cannot learn the bot's opening.
+5. **Playouts** (from turn 9): for the few best cells, play sampled layouts to the end with `density` and take the cell with the fewest shots. Assumed budget: 20 ms per move, not measured.
+6. Ship placement of the bot against a strong shooter.
 - From the review of turn 7: on paper the bot learns a layout only when it wins, so hard layouts are counted too rarely. When the person wins, offer to type the fleet in.
 - From playing against the bot (turn 6): `density` has no random choice, so the bot opens every game with the same shots (F5, E6, ...). A person can learn that order and keep ships off it. The bot needs a random choice among near-equal cells in real games.
 - From playing the helper as a user (turn 5): it shows one cell and no reason. Show the chance of a hit, and the next best cells for when the person wants another shot.
 - From playing: the board marks the sinking shot only. Mark all cells of a sunk ship when they are clear.
 - From playing: a fleet on the edges took `density` 60 shots. That is a habit the learning should catch.
-- From the review of turn 4: `density` can advise a cell that no ship can hold late in a game. The full-layout strategy must replace it as the default of the helper.
+- From the review of turn 4: `density` can advise a cell that no ship can hold late in a game. Turn 9 showed that the full-layout strategy is not stronger, so it does not replace `density`; the helper can use it late in a game, where it is exact and fast (item 3).
 - Later, for the battle helper: `Knowledge::record` catches plain slips only. An answer that no layout fits (found by the turn 2 review) must be caught by the layout search and reported to the person.
 
 ## Done
@@ -29,6 +31,7 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 | 6 | build | Full game as a bot: `battleship play`. The bot places its ships, shoots, and answers shots. The person's fleet is random, typed in, or kept on paper (`--paper`) | 62 tests pass (13 new). In a paper game a wrong answer can be taken back with `u`. Two bots play the same game through the bot interface and through the arena, with the same winner. |
 | 7 | build | Opponent memory: counts of where the opponent's ships lay and of the opponent's search order, one text file per opponent; `play --opponent NAME` loads and saves it | 74 tests pass (12 new). The memory is recorded and saved, and not used yet. Only a fleet the person chose is remembered, not one the program drew. |
 | 8 | build | Learning benchmark: `battleship learn`. Eight simulated opponents (no habits, edges, centre, corner, favourites, scanner, density, switcher), series of 50 games, each series played with and without the memory from the same seeds | 83 tests pass (9 new). With the memory recorded and not used, the gain is exactly 0. Without learning, `density` needs 46.14 shots against the edges habit and 42.50 against the centre habit (44.37 with no habit; 400 series of 50 games). The simulated searchers need about 55 shots; the bot wins about 81% of the games against them. Review fixes: `none` has no parity habit, `centre` means near the middle, each kind has seeds of its own. |
+| 9 | improve (research turn 002) | `posterior`: shoot the cell with the highest share of the full layouts that fit all answers (the method of C. Liam Brown's calculator) | DISCARD. 44.06 -> 44.36 shots on set A, 44.27 -> 44.48 on set B: 0.2 to 0.3 shots worse than `density`. The shares are right; exact shares finish a ship sooner and hunt longer. p95 per move 1.7 ms. The code stays for the helper (`some_layout_fits`, true hit chances) and for the learning (placement weights). 88 tests pass. |
 
 ## Sources
 

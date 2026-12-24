@@ -3,8 +3,11 @@
 
 use battleship::arena::{play_match, play_solo, play_solo_traced, Player};
 use battleship::bench::{self, paired_difference, strength, win_rate, SeedSet};
-use battleship::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard};
-use battleship::strategy::{by_name, Knowledge, KnowledgeError, Shooter, STRATEGIES};
+use battleship::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard, FLEET};
+use battleship::engine::layout::placements;
+use battleship::strategy::{
+    by_name, some_layout_fits, Knowledge, KnowledgeError, Posterior, Shooter, STRATEGIES,
+};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 
@@ -218,6 +221,139 @@ fn density_finds_the_hits_that_a_sunk_ship_leaves_open() {
     assert!(["D5", "E4"].iter().any(|at| c(at).neighbors().any(|n| n == next)), "{next}");
 }
 
+/// The share of the layouts that cover each cell, by plain nested loops over
+/// all placements. Each layout replays the whole history. For late positions.
+fn brute_force_chances(k: &Knowledge, weights: &[Vec<f64>; 5]) -> Option<[f64; 100]> {
+    struct Search<'a> {
+        k: &'a Knowledge,
+        lists: Vec<Vec<(u128, f64)>>,
+        ships: Vec<u128>,
+        total: f64,
+        cells: [f64; 100],
+    }
+    impl Search<'_> {
+        fn agrees(&self) -> bool {
+            let mut shot = 0u128;
+            self.k.history().iter().all(|&(cell, outcome)| {
+                shot |= cell.bit();
+                outcome
+                    == match self.ships.iter().position(|m| m & cell.bit() != 0) {
+                        None => Outcome::Miss,
+                        Some(s) if self.ships[s] & !shot == 0 => Outcome::Sunk(FLEET[s]),
+                        Some(_) => Outcome::Hit,
+                    }
+            })
+        }
+        fn go(&mut self, used: u128, weight: f64) {
+            if self.ships.len() == 5 {
+                if self.agrees() {
+                    self.total += weight;
+                    (0..100).filter(|c| used >> c & 1 == 1).for_each(|c| self.cells[c] += weight);
+                }
+                return;
+            }
+            for (mask, w) in self.lists[self.ships.len()].clone() {
+                if mask & used == 0 {
+                    self.ships.push(mask);
+                    self.go(used | mask, weight * w);
+                    self.ships.pop();
+                }
+            }
+        }
+    }
+    let list = |kind: ShipKind| {
+        let all = placements(10, 10, kind.len()).into_iter().zip(weights[kind.index()].iter().copied());
+        all.filter(|(m, _)| m & k.miss_mask() == 0 && (!k.is_sunk(kind) || m & !k.hit_mask() == 0)).collect()
+    };
+    let mut search = Search { k, lists: FLEET.map(list).to_vec(), ships: Vec::new(), total: 0.0, cells: [0.0; 100] };
+    if search.lists.iter().map(|l| l.len() as f64).product::<f64>() > 3e4 {
+        return None;
+    }
+    search.go(0, 1.0);
+    Some(search.cells.map(|c| c / search.total))
+}
+
+#[test]
+fn posterior_counts_the_same_layouts_as_brute_force() {
+    let ones = FLEET.map(|kind| vec![1.0; placements(10, 10, kind.len()).len()]);
+    let uneven = FLEET.map(|kind| (0..placements(10, 10, kind.len()).len()).map(|i| 1.0 + (i % 5) as f64).collect());
+    let mut checked = 0;
+    for seed in 0..60 {
+        let (_, history) = play_solo_traced(by_name("hunt", seed).unwrap().as_mut(), fleet(seed));
+        for weights in [&ones, &uneven] {
+            let posterior = Posterior::with_weights(weights.clone());
+            for n in (0..history.len()).step_by(3) {
+                let k = Knowledge::from_history(&history[..n]).unwrap();
+                let Some(expected) = brute_force_chances(&k, weights) else { continue };
+                let chances = posterior.chances(&k).unwrap();
+                for (a, b) in chances.iter().zip(&expected) {
+                    assert!((a - b).abs() < 1e-9, "seed {seed}, {n} shots: {a} against {b}");
+                }
+                if weights == &ones {
+                    assert_eq!(Posterior::new().chances(&k).unwrap(), chances);
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 200, "only {checked} positions checked");
+}
+
+#[test]
+fn posterior_knows_the_empty_board() {
+    // From 20 million random layouts (`battleship heatmap`): a corner holds a
+    // ship in 8.00% of them, a cell in the middle in 21.36%.
+    let chances = Posterior::new().chances(&Knowledge::new()).unwrap();
+    assert!((chances[c("A1").index()] - 0.0800).abs() < 0.006, "{}", chances[c("A1").index()]);
+    assert!((chances[c("E5").index()] - 0.2136).abs() < 0.006, "{}", chances[c("E5").index()]);
+    assert!((chances.iter().sum::<f64>() - 17.0).abs() < 1e-6);
+}
+
+#[test]
+fn some_layout_fits_every_real_position() {
+    for seed in 0..100 {
+        let (_, history) = play_solo_traced(by_name("hunt", seed).unwrap().as_mut(), fleet(seed));
+        for n in 0..=history.len() {
+            assert!(some_layout_fits(&Knowledge::from_history(&history[..n]).unwrap()), "seed {seed}, {n} shots");
+        }
+    }
+}
+
+#[test]
+fn a_mistyped_answer_is_noticed_and_still_gets_a_legal_shot() {
+    // A hit with a miss on every side cannot be a ship.
+    let mut history = vec![(c("E5"), Outcome::Hit)];
+    history.extend(c("E5").neighbors().map(|n| (n, Outcome::Miss)));
+    let k = Knowledge::from_history(&history).unwrap();
+    assert!(!some_layout_fits(&k));
+    assert_eq!(Posterior::new().chances(&k), None);
+    for entry in STRATEGIES {
+        assert!(!k.is_shot((entry.build)(1).next_shot(&k)), "{}", entry.name);
+    }
+    // Random answers, as long as the knowledge takes them.
+    use rand::Rng;
+    let mut rng = StdRng::seed_from_u64(7);
+    let (mut fit, mut unfit) = (0, 0);
+    let mut shooter = Posterior::new();
+    for _ in 0..150 {
+        let mut k = Knowledge::new();
+        let hit_chance = rng.gen_range(0.05..0.6);
+        for _ in 0..rng.gen_range(1..90) {
+            let cell = Cell::all().nth(rng.gen_range(0..100)).unwrap();
+            let outcome = match rng.gen_bool(hit_chance) {
+                false => Outcome::Miss,
+                true if rng.gen_bool(0.5) => Outcome::Hit,
+                true => Outcome::Sunk(FLEET[rng.gen_range(0..5)]),
+            };
+            k.record(cell, outcome).ok();
+        }
+        assert!(!k.is_shot(shooter.next_shot(&k)));
+        assert_eq!(some_layout_fits(&k), shooter.chances(&k).is_some());
+        if some_layout_fits(&k) { fit += 1 } else { unfit += 1 }
+    }
+    assert!(fit > 20 && unfit > 20, "{fit} fit, {unfit} do not");
+}
+
 /// A strategy that breaks the rules: it always shoots A1.
 struct Stubborn;
 impl Shooter for Stubborn {
@@ -365,4 +501,16 @@ fn knowledge_accepts_every_real_game_and_refuses_too_many_hits() {
     k.record(c("A1"), Outcome::Hit).unwrap();
     k.record(c("B1"), Outcome::Sunk(ShipKind::Destroyer)).unwrap();
     assert_eq!(k.record(c("C1"), Outcome::Sunk(ShipKind::Cruiser)), Err(KnowledgeError::Impossible));
+}
+
+#[test]
+fn posterior_opens_on_an_odd_cell_in_the_middle() {
+    // On an empty board the shares are drawn, so the cells near the middle
+    // tie within the tie width. The tie rule takes one with an odd
+    // row + column. The same position always gives the same shot.
+    let mut shooter = battleship::strategy::by_name("posterior", 1).unwrap();
+    let first = shooter.next_shot(&Knowledge::new());
+    assert_eq!((first.row() + first.col()) % 2, 1, "{first}");
+    assert!((3..7).contains(&first.row()) && (3..7).contains(&first.col()), "{first}");
+    assert_eq!(first, battleship::strategy::by_name("posterior", 2).unwrap().next_shot(&Knowledge::new()));
 }

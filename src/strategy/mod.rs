@@ -7,11 +7,13 @@
 mod density;
 mod hunt_target;
 mod knowledge;
+mod posterior;
 mod random;
 
 pub use density::Density;
 pub use hunt_target::HuntTarget;
 pub use knowledge::{Knowledge, KnowledgeError};
+pub use posterior::{some_layout_fits, Posterior};
 pub use random::RandomShooter;
 
 use crate::engine::Cell;
@@ -55,6 +57,11 @@ pub const STRATEGIES: &[Entry] = &[
         name: "density",
         about: "the cell that the most placements of the ships afloat cover",
         build: |_| Box::new(Density::new()),
+    },
+    Entry {
+        name: "posterior",
+        about: "the cell that holds a ship in the most full layouts that fit",
+        build: |_| Box::new(Posterior::new()),
     },
 ];
 

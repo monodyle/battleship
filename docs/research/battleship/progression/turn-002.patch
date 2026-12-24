@@ -1,0 +1,866 @@
+diff --git a/src/strategy/mod.rs b/src/strategy/mod.rs
+index fab4349..2c58f91 100644
+--- a/src/strategy/mod.rs
++++ b/src/strategy/mod.rs
+@@ -7,11 +7,13 @@
+ mod density;
+ mod hunt_target;
+ mod knowledge;
++mod posterior;
+ mod random;
+ 
+ pub use density::Density;
+ pub use hunt_target::HuntTarget;
+ pub use knowledge::{Knowledge, KnowledgeError};
++pub use posterior::{some_layout_fits, Posterior};
+ pub use random::RandomShooter;
+ 
+ use crate::engine::Cell;
+@@ -56,6 +58,11 @@ pub const STRATEGIES: &[Entry] = &[
+         about: "the cell that the most placements of the ships afloat cover",
+         build: |_| Box::new(Density::new()),
+     },
++    Entry {
++        name: "posterior",
++        about: "the cell that holds a ship in the most full layouts that fit",
++        build: |_| Box::new(Posterior::new()),
++    },
+ ];
+ 
+ /// Builds the strategy with this name.
+diff --git a/src/strategy/posterior.rs b/src/strategy/posterior.rs
+new file mode 100644
+index 0000000..5e5adee
+--- /dev/null
++++ b/src/strategy/posterior.rs
+@@ -0,0 +1,672 @@
++use super::{Density, Knowledge, Shooter};
++use crate::engine::layout::placements;
++use crate::engine::{Cell, Outcome, ShipKind, CELLS, FLEET, SIZE};
++use std::sync::OnceLock;
++
++/// Up to this many steps a position is counted in full. One step is a few
++/// nanoseconds.
++const EXACT_STEPS: f64 = 400_000.0;
++
++/// How many layouts are drawn when a full count takes too many steps.
++const SAMPLES: usize = 2_000;
++
++/// When the shares come from sampling, shares this close count as equal, so
++/// that the rule for ties decides and not the noise. Without it the noise
++/// picks among the four equal cells in the middle of the empty board.
++const SAMPLING_TIE: f64 = 0.005;
++
++/// Shoots the open cell that holds a ship in the largest share of the full
++/// layouts that agree with every answer.
++///
++/// A full layout places all five ships: no two overlap, none lies on a miss,
++/// every hit is covered, a sunk ship lies on hits with its sinking cell as
++/// the last one hit, and a ship afloat has at least one cell that is not hit.
++///
++/// It first settles which ships cover the hits, in every possible way. Each
++/// way is a [`Cover`]. The ships that are left over lie anywhere on open
++/// cells. When the count over all covers is cheap, it is done in full and the
++/// shares are exact. Otherwise it draws layouts, each with the same chance.
++/// Every drawn layout then stands for more than itself: for each ship, all
++/// the places it could take while the other four stay put share its count.
++/// That is far less noisy than counting the drawn layouts alone.
++///
++/// The draws are seeded from the position, so the same position always gives
++/// the same shot. If no layout fits the answers, `density` picks the shot.
++pub struct Posterior {
++    weights: Option<Weights>,
++    fallback: Density,
++    exact_steps: f64,
++    samples: usize,
++}
++
++/// A weight for each placement of each ship. A layout counts with the product
++/// of the weights of its five placements.
++type Weights = [Vec<f64>; 5];
++
++/// The layouts that fit a position, summed up.
++struct Shares {
++    /// For each cell, the weight of the layouts that have a ship there.
++    cells: [f64; CELLS],
++    /// The weight of all layouts, in the same unit.
++    total: f64,
++    /// True for a full count, false for an estimate from draws.
++    exact: bool,
++}
++
++/// True when at least one layout of the five ships agrees with every answer.
++/// When it is false, one of the answers must be wrong.
++pub fn some_layout_fits(knowledge: &Knowledge) -> bool {
++    fn place(position: &Position, open_hits: u128, left: Ships, options: &Options) -> bool {
++        match next_step(position, open_hits, left, options) {
++            Step::Dead => false,
++            Step::Covered if left.is_empty() => true,
++            Step::Covered => {
++                // Most cramped ship first.
++                let ship = left.iter().min_by_key(|&s| options[s].len()).expect("a ship is left");
++                options[ship].iter().any(|p| {
++                    let (_, options) = put(position.tables, open_hits, options, ship, p);
++                    place(position, 0, left.without(ship), &options)
++                })
++            }
++            Step::Cover(cell) => left.iter().any(|ship| {
++                options[ship].and(&position.tables.through[ship][cell]).iter().any(|p| {
++                    let (open_hits, options) = put(position.tables, open_hits, options, ship, p);
++                    place(position, open_hits, left.without(ship), &options)
++                })
++            }),
++        }
++    }
++    let position = Position::new(knowledge);
++    place(&position, position.hits, Ships::ALL, &position.options)
++}
++
++impl Posterior {
++    pub fn new() -> Posterior {
++        Posterior {
++            weights: None,
++            fallback: Density::new(),
++            exact_steps: EXACT_STEPS,
++            samples: SAMPLES,
++        }
++    }
++
++    /// Every layout counts with the product of the weights of its five
++    /// placements. `weights` has one list per ship in `FLEET` order, and each
++    /// list has the order of `placements(SIZE, SIZE, ship.len())`. A weight
++    /// must be finite and not negative. All weights 1 is the same as `new`.
++    /// If every fitting layout has weight 0, `density` picks the shot.
++    pub fn with_weights(weights: [Vec<f64>; 5]) -> Posterior {
++        for (list, masks) in weights.iter().zip(&tables().masks) {
++            assert_eq!(list.len(), masks.len(), "one weight per placement");
++            assert!(list.iter().all(|w| w.is_finite() && *w >= 0.0), "a weight is negative or not finite");
++        }
++        Posterior { weights: Some(weights), ..Posterior::new() }
++    }
++
++    /// For each cell, the share of the fitting layouts that have a ship
++    /// there. `None` when no layout fits the answers.
++    pub fn chances(&self, knowledge: &Knowledge) -> Option<[f64; CELLS]> {
++        let shares = self.shares(knowledge)?;
++        let hits = knowledge.hit_mask();
++        // Draws leave out the sunk ships, so do not read the hit cells there.
++        Some(std::array::from_fn(|c| if hits >> c & 1 == 1 { 1.0 } else { shares.cells[c] / shares.total }))
++    }
++
++    fn shares(&self, knowledge: &Knowledge) -> Option<Shares> {
++        let position = Position::new(knowledge);
++        let mut count = Count {
++            tables: position.tables,
++            weights: self.weights.as_ref(),
++            sums: [[0.0; Bits::SIZE]; 5],
++            total: 0.0,
++        };
++        let mut covers = Vec::new();
++        let nothing_placed = Cover { weight: 1.0, ..Cover::default() };
++        count.find_covers(&position, position.hits, Ships::ALL, &position.options, nothing_placed, &mut covers);
++        let exact = covers.iter().map(|c| c.steps).sum::<f64>() <= self.exact_steps
++            || !count.draw(&position, &covers, self.samples);
++        if exact {
++            for cover in &covers {
++                let total = count.free_ships(cover.left, &cover.options(&position), cover.weight);
++                count.add_cover(cover, total);
++            }
++        }
++        if count.total <= 0.0 {
++            return None;
++        }
++        let mut cells = [0.0; CELLS];
++        for (sums, masks) in count.sums.iter().zip(&position.tables.masks) {
++            for (&sum, &mask) in sums.iter().zip(masks) {
++                if sum > 0.0 {
++                    for_each_bit(mask, |cell| cells[cell] += sum);
++                }
++            }
++        }
++        Some(Shares { cells, total: count.total, exact })
++    }
++}
++
++impl Shooter for Posterior {
++    fn next_shot(&mut self, knowledge: &Knowledge) -> Cell {
++        let Some(shares) = self.shares(knowledge) else {
++            return self.fallback.next_shot(knowledge);
++        };
++        let best = knowledge.open_cells().map(|c| shares.cells[c.index()]).fold(0.0, f64::max);
++        // A full count adds whole numbers, so equal shares are exactly equal.
++        // Weights are not whole, and there the last digits may differ.
++        let slack = match (shares.exact, &self.weights) {
++            (true, None) => 0.0,
++            (true, Some(_)) => 1e-9,
++            (false, _) => SAMPLING_TIE,
++        };
++        let limit = best - slack * shares.total;
++        // Ties go to the cells where row + column is odd, then to the first
++        // cell: the rule of `density`.
++        let mut tied = knowledge.open_cells().filter(|c| shares.cells[c.index()] >= limit);
++        let first = tied.next().expect("a cell is open while a ship is afloat");
++        let odd = |c: &Cell| (c.row() + c.col()) % 2 == 1;
++        if odd(&first) { first } else { tied.find(odd).unwrap_or(first) }
++    }
++}
++
++/// A set of placements of one ship, by their index in the list of the ship.
++#[derive(Copy, Clone, Default)]
++struct Bits([u64; 3]);
++
++impl Bits {
++    /// The most placements a ship can have here. The destroyer has 180.
++    const SIZE: usize = 192;
++
++    fn insert(&mut self, i: usize) {
++        self.0[i / 64] |= 1 << (i % 64);
++    }
++
++    #[inline(always)]
++    fn and(&self, other: &Bits) -> Bits {
++        Bits([self.0[0] & other.0[0], self.0[1] & other.0[1], self.0[2] & other.0[2]])
++    }
++
++    #[inline(always)]
++    fn len(&self) -> u32 {
++        self.0[0].count_ones() + self.0[1].count_ones() + self.0[2].count_ones()
++    }
++
++    fn is_empty(&self) -> bool {
++        self.0 == [0; 3]
++    }
++
++    #[inline(always)]
++    fn for_each(&self, mut f: impl FnMut(usize)) {
++        for (i, mut word) in self.0.into_iter().enumerate() {
++            while word != 0 {
++                f(i * 64 + word.trailing_zeros() as usize);
++                word &= word - 1;
++            }
++        }
++    }
++
++    fn iter(self) -> impl Iterator<Item = usize> {
++        self.0.into_iter().enumerate().flat_map(|(i, mut word)| {
++            std::iter::from_fn(move || {
++                let bit = (word != 0).then(|| i * 64 + word.trailing_zeros() as usize);
++                word &= word.wrapping_sub(1);
++                bit
++            })
++        })
++    }
++}
++
++/// For each ship, the placements it can still take.
++type Options = [Bits; 5];
++
++/// A set of ships, by their index in `FLEET`.
++#[derive(Copy, Clone, Default, PartialEq)]
++struct Ships(u8);
++
++impl Ships {
++    const ALL: Ships = Ships(0b11111);
++
++    fn without(self, ship: usize) -> Ships {
++        Ships(self.0 & !(1 << ship))
++    }
++
++    fn contains(self, ship: usize) -> bool {
++        self.0 >> ship & 1 == 1
++    }
++
++    fn is_empty(self) -> bool {
++        self.0 == 0
++    }
++
++    fn iter(self) -> impl Iterator<Item = usize> {
++        (0..5).filter(move |&s| self.contains(s))
++    }
++}
++
++/// Facts about the empty board, the same for every position.
++struct Tables {
++    /// Every placement, by ship.
++    masks: [Vec<u128>; 5],
++    /// `apart[s][p][t]`: the placements of ship `t` that do not overlap
++    /// placement `p` of ship `s`.
++    apart: [Vec<Options>; 5],
++    /// `through[s][c]`: the placements of ship `s` that cover cell `c`.
++    through: [Vec<Bits>; 5],
++}
++
++fn tables() -> &'static Tables {
++    static TABLES: OnceLock<Tables> = OnceLock::new();
++    TABLES.get_or_init(|| {
++        let masks = FLEET.map(|kind| placements(SIZE, SIZE, kind.len()));
++        let select = |ship: usize, keep: &dyn Fn(u128) -> bool| {
++            let mut bits = Bits::default();
++            for (i, &mask) in masks[ship].iter().enumerate() {
++                if keep(mask) {
++                    bits.insert(i);
++                }
++            }
++            bits
++        };
++        let ships = [0, 1, 2, 3, 4];
++        let apart = ships.map(|s| masks[s].iter().map(|&m| ships.map(|t| select(t, &|o| o & m == 0))).collect());
++        let through = ships.map(|s| (0..CELLS).map(|c| select(s, &|o| o >> c & 1 == 1)).collect());
++        Tables { masks, apart, through }
++    })
++}
++
++/// What the answers say about each ship on its own.
++struct Position {
++    tables: &'static Tables,
++    hits: u128,
++    options: Options,
++    afloat: Ships,
++    /// Starts the draws. Equal positions have equal seeds.
++    seed: u64,
++}
++
++impl Position {
++    fn new(knowledge: &Knowledge) -> Position {
++        let tables = tables();
++        let (hits, misses) = (knowledge.hit_mask(), knowledge.miss_mask());
++        let sinking_cells = FLEET
++            .iter()
++            .filter_map(|&kind| knowledge.sunk_at(kind))
++            .fold(0, |mask, cell| mask | cell.bit());
++        let mut options = Options::default();
++        let mut fill = |kind: ShipKind, keep: &dyn Fn(u128) -> bool| {
++            for (i, &mask) in tables.masks[kind.index()].iter().enumerate() {
++                if keep(mask) {
++                    options[kind.index()].insert(i);
++                }
++            }
++        };
++        let mut afloat = Ships::default();
++        for kind in knowledge.afloat() {
++            afloat.0 |= 1 << kind.index();
++            fill(kind, &|mask| mask & (misses | sinking_cells) == 0 && mask & !hits != 0);
++        }
++        // The shot that sinks a ship is the last one on it.
++        let mut hits_before = 0u128;
++        for &(cell, outcome) in knowledge.history() {
++            if let Outcome::Sunk(kind) = outcome {
++                let allowed = (hits_before & !sinking_cells) | cell.bit();
++                fill(kind, &|mask| mask & cell.bit() != 0 && mask & !allowed == 0);
++            }
++            if outcome.is_hit() {
++                hits_before |= cell.bit();
++            }
++        }
++        // The options say all that matters about the answers, with the hits.
++        let words = options.iter().flat_map(|bits| bits.0).chain([hits as u64, (hits >> 64) as u64]);
++        let seed = words.fold(0, |seed, word| Draws(seed ^ word).next());
++        Position { tables, hits, options, afloat, seed }
++    }
++}
++
++/// What to do next while ships are put on the open hits.
++enum Step {
++    /// Nothing fits.
++    Dead,
++    /// Every hit is covered.
++    Covered,
++    /// Try every ship on this hit.
++    Cover(usize),
++}
++
++/// Finds the open hit with the fewest ways to cover it.
++fn next_step(position: &Position, open_hits: u128, left: Ships, options: &Options) -> Step {
++    if left.iter().any(|s| options[s].is_empty()) {
++        return Step::Dead;
++    }
++    if open_hits == 0 {
++        return Step::Covered;
++    }
++    let (mut fewest, mut cell) = (u32::MAX, 0);
++    for_each_bit(open_hits, |c| {
++        let ways = left.iter().map(|s| options[s].and(&position.tables.through[s][c]).len()).sum();
++        if ways < fewest {
++            (fewest, cell) = (ways, c);
++        }
++    });
++    if fewest == 0 { Step::Dead } else { Step::Cover(cell) }
++}
++
++/// Puts a ship down: the hits that stay open, and what the others can still do.
++fn put(tables: &Tables, open_hits: u128, options: &Options, ship: usize, p: usize) -> (u128, Options) {
++    let apart = &tables.apart[ship][p];
++    let mut rest = *options;
++    for (bits, apart) in rest.iter_mut().zip(apart) {
++        *bits = bits.and(apart);
++    }
++    (open_hits & !tables.masks[ship][p], rest)
++}
++
++/// One way to cover every hit with some of the ships.
++#[derive(Copy, Clone, Default)]
++struct Cover {
++    /// The placement of each ship that is not in `left`.
++    at: [u8; 5],
++    /// The ships that cover no hit.
++    left: Ships,
++    /// The product of the weights of the placements in `at`.
++    weight: f64,
++    /// About how long the full count of the ships in `left` takes.
++    steps: f64,
++}
++
++impl Cover {
++    /// The options of the ships that are left.
++    fn options(&self, position: &Position) -> Options {
++        let mut options = position.options;
++        for ship in (0..5).filter(|&s| !self.left.contains(s)) {
++            options = put(position.tables, 0, &options, ship, self.at[ship] as usize).1;
++        }
++        options
++    }
++}
++
++/// Sums up layouts.
++struct Count<'a> {
++    tables: &'static Tables,
++    weights: Option<&'a Weights>,
++    /// The weight of the layouts that hold each placement, by ship.
++    sums: [[f64; Bits::SIZE]; 5],
++    total: f64,
++}
++
++impl Count<'_> {
++    fn weight(&self, ship: usize, p: usize) -> f64 {
++        self.weights.map_or(1.0, |w| w[ship][p])
++    }
++
++    /// The summed weight of these placements.
++    #[inline(always)]
++    fn mass(&self, ship: usize, bits: &Bits) -> f64 {
++        match self.weights {
++            None => f64::from(bits.len()),
++            Some(weights) => {
++                let mut mass = 0.0;
++                bits.for_each(|p| mass += weights[ship][p]);
++                mass
++            }
++        }
++    }
++
++    /// Finds every way to cover the hits. Those that leave at most one ship
++    /// over are counted at once, the others go to `covers`.
++    fn find_covers(
++        &mut self,
++        position: &Position,
++        open_hits: u128,
++        left: Ships,
++        options: &Options,
++        cover: Cover,
++        covers: &mut Vec<Cover>,
++    ) {
++        let cell = match next_step(position, open_hits, left, options) {
++            Step::Dead => return,
++            Step::Cover(cell) => cell,
++            Step::Covered => {
++                let mut sizes = [0.0; 5];
++                let mut n = 0;
++                for ship in left.iter() {
++                    sizes[n] = f64::from(options[ship].len());
++                    n += 1;
++                }
++                let sizes = &mut sizes[..n];
++                sizes.sort_by(f64::total_cmp);
++                let steps = match sizes {
++                    [outer @ .., a, b] => outer.iter().product::<f64>() * (*a + *b),
++                    _ => 0.0,
++                };
++                // Adding up weights one by one is slower than counting bits.
++                let steps = if self.weights.is_some() { steps * 10.0 } else { steps };
++                let cover = Cover { left, steps, ..cover };
++                if n <= 1 {
++                    let total = self.free_ships(left, options, cover.weight);
++                    self.add_cover(&cover, total);
++                } else {
++                    covers.push(cover);
++                }
++                return;
++            }
++        };
++        for ship in left.iter() {
++            let ways = options[ship].and(&position.tables.through[ship][cell]);
++            ways.for_each(|p| {
++                let (open_hits, options) = put(position.tables, open_hits, options, ship, p);
++                let mut cover = cover;
++                cover.at[ship] = p as u8;
++                cover.weight *= self.weight(ship, p);
++                self.find_covers(position, open_hits, left.without(ship), &options, cover, covers);
++            });
++        }
++    }
++
++    /// Adds the layouts of a cover: `total` is their weight.
++    fn add_cover(&mut self, cover: &Cover, total: f64) {
++        self.total += total;
++        for ship in (0..5).filter(|&s| !cover.left.contains(s)) {
++            self.sums[ship][cover.at[ship] as usize] += total;
++        }
++    }
++
++    /// Counts every way to place the ships in `left`, and adds each to the
++    /// sums of its placements. Returns the weight of all ways, times `scale`.
++    fn free_ships(&mut self, left: Ships, options: &Options, scale: f64) -> f64 {
++        let mut ships = [0; 5];
++        let mut n = 0;
++        for ship in left.iter() {
++            ships[n] = ship;
++            n += 1;
++        }
++        let ships = &mut ships[..n];
++        ships.sort_by_key(|&s| options[s].len());
++        self.free_ships_in_order(ships, options, scale)
++    }
++
++    fn free_ships_in_order(&mut self, ships: &[usize], options: &Options, scale: f64) -> f64 {
++        let tables = self.tables;
++        match *ships {
++            [] => scale,
++            [a] => {
++                options[a].for_each(|p| self.sums[a][p] += scale * self.weight(a, p));
++                scale * self.mass(a, &options[a])
++            }
++            [a, b] => {
++                let mut total = 0.0;
++                options[a].for_each(|p| {
++                    let ways = self.weight(a, p) * self.mass(b, &options[b].and(&tables.apart[a][p][b]));
++                    self.sums[a][p] += scale * ways;
++                    total += ways;
++                });
++                options[b].for_each(|p| {
++                    let ways = self.weight(b, p) * self.mass(a, &options[a].and(&tables.apart[b][p][a]));
++                    self.sums[b][p] += scale * ways;
++                });
++                scale * total
++            }
++            [first, ref rest @ ..] => {
++                let mut total = 0.0;
++                options[first].for_each(|p| {
++                    let apart = &tables.apart[first][p];
++                    let mut inner = Options::default();
++                    for &ship in rest {
++                        inner[ship] = options[ship].and(&apart[ship]);
++                    }
++                    let ways = self.free_ships_in_order(rest, &inner, scale * self.weight(first, p));
++                    self.sums[first][p] += ways;
++                    total += ways;
++                });
++                total
++            }
++        }
++    }
++
++    /// Estimates the layouts of these covers from `samples` drawn layouts.
++    /// Returns false, and adds nothing, when almost no draw is a layout. Then
++    /// few layouts exist, and a full count is quick.
++    fn draw(&mut self, position: &Position, covers: &[Cover], samples: usize) -> bool {
++        let tables = self.tables;
++        // A draw picks a cover, then a place for each ship that is left,
++        // without a look at the others. It is kept if no two ships overlap.
++        // The chance of a cover is its weight times the summed weights of the
++        // places of its free ships, so all kept layouts have the right chance.
++        let mut places: [Vec<(usize, f64)>; 5] = Default::default();
++        for (ship, places) in places.iter_mut().enumerate() {
++            let mut sum = 0.0;
++            position.options[ship].for_each(|p| {
++                if tables.masks[ship][p] & position.hits == 0 {
++                    sum += self.weight(ship, p);
++                    places.push((p, sum));
++                }
++            });
++        }
++        let sum_of = |list: &[(usize, f64)]| list.last().map_or(0.0, |l| l.1);
++        let mut mass = 0.0;
++        let cover_sums: Vec<f64> = covers
++            .iter()
++            .map(|c| {
++                mass += c.left.iter().map(|s| sum_of(&places[s])).product::<f64>() * c.weight;
++                mass
++            })
++            .collect();
++        if mass <= 0.0 {
++            return false;
++        }
++
++        let mut draws = Draws(position.seed);
++        let mut sums = [[0.0; Bits::SIZE]; 5];
++        let (mut tries, mut kept) = (0usize, 0usize);
++        'draw: while kept < samples {
++            if tries >= samples * 50 {
++                return false;
++            }
++            tries += 1;
++            let at = draws.unit() * mass;
++            let cover = &covers[cover_sums.partition_point(|&s| s <= at).min(covers.len() - 1)];
++            let mut at = cover.at;
++            let mut used = 0u128;
++            for ship in 0..5 {
++                if cover.left.contains(ship) {
++                    let list = &places[ship];
++                    let u = draws.unit();
++                    let i = match self.weights {
++                        None => (u * list.len() as f64) as usize,
++                        Some(_) => list.partition_point(|l| l.1 <= u * sum_of(list)),
++                    };
++                    at[ship] = list[i.min(list.len() - 1)].0 as u8;
++                }
++                let mask = tables.masks[ship][at[ship] as usize];
++                if used & mask != 0 {
++                    continue 'draw;
++                }
++                used |= mask;
++            }
++            kept += 1;
++            // Spread the layout over the places each ship could take while
++            // the others stay. The ship must still cover the same hits. Sunk
++            // ships lie on hits only, so they do not matter to an open cell.
++            for ship in position.afloat.iter() {
++                let mut bits = position.options[ship];
++                for other in (0..5).filter(|&o| o != ship) {
++                    bits = bits.and(&tables.apart[other][at[other] as usize][ship]);
++                }
++                for_each_bit(tables.masks[ship][at[ship] as usize] & position.hits, |c| {
++                    bits = bits.and(&tables.through[ship][c]);
++                });
++                let share = 1.0 / self.mass(ship, &bits);
++                match self.weights {
++                    None => bits.for_each(|p| sums[ship][p] += share),
++                    Some(w) => bits.for_each(|p| sums[ship][p] += share * w[ship][p]),
++                }
++            }
++        }
++        // Scale the draws to the weight of the layouts they stand for, so
++        // that they add up with the covers that were counted in full.
++        let per_draw = mass / tries as f64;
++        self.total += per_draw * kept as f64;
++        for (all, drawn) in self.sums.iter_mut().zip(&sums) {
++            for (all, drawn) in all.iter_mut().zip(drawn) {
++                *all += per_draw * drawn;
++            }
++        }
++        true
++    }
++}
++
++/// A small random number generator (SplitMix64).
++struct Draws(u64);
++
++impl Draws {
++    fn next(&mut self) -> u64 {
++        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
++        let mut z = self.0;
++        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
++        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
++        z ^ (z >> 31)
++    }
++
++    /// A number from 0 up to, not including, 1.
++    fn unit(&mut self) -> f64 {
++        (self.next() >> 11) as f64 / (1u64 << 53) as f64
++    }
++}
++
++/// Calls `f` with the index of each cell in the mask.
++fn for_each_bit(mut mask: u128, mut f: impl FnMut(usize)) {
++    while mask != 0 {
++        f(mask.trailing_zeros() as usize);
++        mask &= mask - 1;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn knowledge(history: &[(&str, Outcome)]) -> Knowledge {
++        let history: Vec<_> = history.iter().map(|&(at, o)| (Cell::parse(at).unwrap(), o)).collect();
++        Knowledge::from_history(&history).unwrap()
++    }
++
++    #[test]
++    fn draws_agree_with_the_full_count() {
++        use Outcome::{Hit, Miss, Sunk};
++        let sunk = [("E5", Hit), ("F5", Hit), ("G5", Sunk(ShipKind::Cruiser)), ("C2", Miss), ("H8", Miss)];
++        let mut two_open = sunk.to_vec();
++        two_open.extend([("B7", Hit), ("I3", Hit)]);
++        let uneven = |list: &Vec<u128>| (0..list.len()).map(|i| (i % 7) as f64).collect();
++        for history in [&two_open[..], &two_open[3..]] {
++            for weights in [None, Some(tables().masks.each_ref().map(uneven))] {
++                let position = knowledge(history);
++                let full = Posterior { weights: weights.clone(), exact_steps: f64::INFINITY, ..Posterior::new() };
++                let drawn = Posterior { weights, exact_steps: -1.0, samples: 20_000, ..Posterior::new() };
++                let (a, b) = (full.chances(&position).unwrap(), drawn.chances(&position).unwrap());
++                for (a, b) in a.iter().zip(&b) {
++                    assert!((a - b).abs() < 0.015, "{a} against {b}");
++                }
++            }
++        }
++    }
++}
+diff --git a/tests/strategies.rs b/tests/strategies.rs
+index 26cb2ae..6ef3330 100644
+--- a/tests/strategies.rs
++++ b/tests/strategies.rs
+@@ -3,8 +3,11 @@
+ 
+ use battleship::arena::{play_match, play_solo, play_solo_traced, Player};
+ use battleship::bench::{self, paired_difference, strength, win_rate, SeedSet};
+-use battleship::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard};
+-use battleship::strategy::{by_name, Knowledge, KnowledgeError, Shooter, STRATEGIES};
++use battleship::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard, FLEET};
++use battleship::engine::layout::placements;
++use battleship::strategy::{
++    by_name, some_layout_fits, Knowledge, KnowledgeError, Posterior, Shooter, STRATEGIES,
++};
+ use rand::rngs::StdRng;
+ use rand::SeedableRng;
+ 
+@@ -213,6 +216,139 @@ fn density_finds_the_hits_that_a_sunk_ship_leaves_open() {
+     assert!(["D5", "E4"].iter().any(|at| c(at).neighbors().any(|n| n == next)), "{next}");
+ }
+ 
++/// The share of the layouts that cover each cell, by plain nested loops over
++/// all placements. Each layout replays the whole history. For late positions.
++fn brute_force_chances(k: &Knowledge, weights: &[Vec<f64>; 5]) -> Option<[f64; 100]> {
++    struct Search<'a> {
++        k: &'a Knowledge,
++        lists: Vec<Vec<(u128, f64)>>,
++        ships: Vec<u128>,
++        total: f64,
++        cells: [f64; 100],
++    }
++    impl Search<'_> {
++        fn agrees(&self) -> bool {
++            let mut shot = 0u128;
++            self.k.history().iter().all(|&(cell, outcome)| {
++                shot |= cell.bit();
++                outcome
++                    == match self.ships.iter().position(|m| m & cell.bit() != 0) {
++                        None => Outcome::Miss,
++                        Some(s) if self.ships[s] & !shot == 0 => Outcome::Sunk(FLEET[s]),
++                        Some(_) => Outcome::Hit,
++                    }
++            })
++        }
++        fn go(&mut self, used: u128, weight: f64) {
++            if self.ships.len() == 5 {
++                if self.agrees() {
++                    self.total += weight;
++                    (0..100).filter(|c| used >> c & 1 == 1).for_each(|c| self.cells[c] += weight);
++                }
++                return;
++            }
++            for (mask, w) in self.lists[self.ships.len()].clone() {
++                if mask & used == 0 {
++                    self.ships.push(mask);
++                    self.go(used | mask, weight * w);
++                    self.ships.pop();
++                }
++            }
++        }
++    }
++    let list = |kind: ShipKind| {
++        let all = placements(10, 10, kind.len()).into_iter().zip(weights[kind.index()].iter().copied());
++        all.filter(|(m, _)| m & k.miss_mask() == 0 && (!k.is_sunk(kind) || m & !k.hit_mask() == 0)).collect()
++    };
++    let mut search = Search { k, lists: FLEET.map(list).to_vec(), ships: Vec::new(), total: 0.0, cells: [0.0; 100] };
++    if search.lists.iter().map(|l| l.len() as f64).product::<f64>() > 3e4 {
++        return None;
++    }
++    search.go(0, 1.0);
++    Some(search.cells.map(|c| c / search.total))
++}
++
++#[test]
++fn posterior_counts_the_same_layouts_as_brute_force() {
++    let ones = FLEET.map(|kind| vec![1.0; placements(10, 10, kind.len()).len()]);
++    let uneven = FLEET.map(|kind| (0..placements(10, 10, kind.len()).len()).map(|i| 1.0 + (i % 5) as f64).collect());
++    let mut checked = 0;
++    for seed in 0..60 {
++        let (_, history) = play_solo_traced(by_name("hunt", seed).unwrap().as_mut(), fleet(seed));
++        for weights in [&ones, &uneven] {
++            let posterior = Posterior::with_weights(weights.clone());
++            for n in (0..history.len()).step_by(3) {
++                let k = Knowledge::from_history(&history[..n]).unwrap();
++                let Some(expected) = brute_force_chances(&k, weights) else { continue };
++                let chances = posterior.chances(&k).unwrap();
++                for (a, b) in chances.iter().zip(&expected) {
++                    assert!((a - b).abs() < 1e-9, "seed {seed}, {n} shots: {a} against {b}");
++                }
++                if weights == &ones {
++                    assert_eq!(Posterior::new().chances(&k).unwrap(), chances);
++                }
++                checked += 1;
++            }
++        }
++    }
++    assert!(checked > 200, "only {checked} positions checked");
++}
++
++#[test]
++fn posterior_knows_the_empty_board() {
++    // From 20 million random layouts (`battleship heatmap`): a corner holds a
++    // ship in 8.00% of them, a cell in the middle in 21.36%.
++    let chances = Posterior::new().chances(&Knowledge::new()).unwrap();
++    assert!((chances[c("A1").index()] - 0.0800).abs() < 0.006, "{}", chances[c("A1").index()]);
++    assert!((chances[c("E5").index()] - 0.2136).abs() < 0.006, "{}", chances[c("E5").index()]);
++    assert!((chances.iter().sum::<f64>() - 17.0).abs() < 1e-6);
++}
++
++#[test]
++fn some_layout_fits_every_real_position() {
++    for seed in 0..100 {
++        let (_, history) = play_solo_traced(by_name("hunt", seed).unwrap().as_mut(), fleet(seed));
++        for n in 0..=history.len() {
++            assert!(some_layout_fits(&Knowledge::from_history(&history[..n]).unwrap()), "seed {seed}, {n} shots");
++        }
++    }
++}
++
++#[test]
++fn a_mistyped_answer_is_noticed_and_still_gets_a_legal_shot() {
++    // A hit with a miss on every side cannot be a ship.
++    let mut history = vec![(c("E5"), Outcome::Hit)];
++    history.extend(c("E5").neighbors().map(|n| (n, Outcome::Miss)));
++    let k = Knowledge::from_history(&history).unwrap();
++    assert!(!some_layout_fits(&k));
++    assert_eq!(Posterior::new().chances(&k), None);
++    for entry in STRATEGIES {
++        assert!(!k.is_shot((entry.build)(1).next_shot(&k)), "{}", entry.name);
++    }
++    // Random answers, as long as the knowledge takes them.
++    use rand::Rng;
++    let mut rng = StdRng::seed_from_u64(7);
++    let (mut fit, mut unfit) = (0, 0);
++    let mut shooter = Posterior::new();
++    for _ in 0..150 {
++        let mut k = Knowledge::new();
++        let hit_chance = rng.gen_range(0.05..0.6);
++        for _ in 0..rng.gen_range(1..90) {
++            let cell = Cell::all().nth(rng.gen_range(0..100)).unwrap();
++            let outcome = match rng.gen_bool(hit_chance) {
++                false => Outcome::Miss,
++                true if rng.gen_bool(0.5) => Outcome::Hit,
++                true => Outcome::Sunk(FLEET[rng.gen_range(0..5)]),
++            };
++            k.record(cell, outcome).ok();
++        }
++        assert!(!k.is_shot(shooter.next_shot(&k)));
++        assert_eq!(some_layout_fits(&k), shooter.chances(&k).is_some());
++        if some_layout_fits(&k) { fit += 1 } else { unfit += 1 }
++    }
++    assert!(fit > 20 && unfit > 20, "{fit} fit, {unfit} do not");
++}
++
+ /// A strategy that breaks the rules: it always shoots A1.
+ struct Stubborn;
+ impl Shooter for Stubborn {
