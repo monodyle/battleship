@@ -98,17 +98,28 @@ impl Memory {
     /// Makes old games count less: every count is multiplied by `keep`
     /// (between 0 and 1). Call it before recording a new game.
     pub fn fade(&mut self, keep: f64) {
+        self.fade_layouts(keep);
+        self.fade_shots(keep);
+    }
+
+    /// Fades what is known of the opponent's layouts only.
+    pub fn fade_layouts(&mut self, keep: f64) {
         let keep = keep.clamp(0.0, 1.0);
         self.layouts *= keep;
         self.full_layouts *= keep;
-        self.shot_games *= keep;
         self.ship_cells.iter_mut().for_each(|c| *c *= keep);
-        self.search_rank.iter_mut().for_each(|c| *c *= keep);
-        self.search_seen.iter_mut().for_each(|c| *c *= keep);
         for map in &mut self.spots {
             map.values_mut().for_each(|c| *c *= keep);
             map.retain(|_, c| *c > 1e-6);
         }
+    }
+
+    /// Fades what is known of the opponent's shots only.
+    pub fn fade_shots(&mut self, keep: f64) {
+        let keep = keep.clamp(0.0, 1.0);
+        self.shot_games *= keep;
+        self.search_rank.iter_mut().for_each(|c| *c *= keep);
+        self.search_seen.iter_mut().for_each(|c| *c *= keep);
     }
 
     /// Records the layout of the opponent, shown at the end of a game.

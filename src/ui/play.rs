@@ -21,9 +21,8 @@ Other commands:  b  show the boards    ?  this help    q  quit
 ";
 
 /// The bot for a game against an opponent it remembers. It shoots first
-/// where this opponent put ships before, and it places its fleet by what it
-/// knows of the opponent's search. With an empty memory it plays as the
-/// default bot.
+/// where this opponent put ships before. Its own fleet comes from the
+/// learner too. With an empty memory it plays as the default bot.
 pub fn learning_bot(memory: &Memory, rng: &mut dyn RngCore) -> Bot {
     let learner = Learner::new(memory.clone(), LearnConfig::ON);
     let shooter = learner.shooter(rng.next_u64());
@@ -171,21 +170,28 @@ impl Game {
         if !matches!(self.turn, Turn::Over { .. }) {
             return false;
         }
-        // Old games count a little less with each new one, as in the learner.
-        memory.fade(LearnConfig::ON.keep);
+        // Old games count a little less with each new one, as in the
+        // learner. Each part fades only when a game adds to it.
+        let keep = LearnConfig::ON.keep;
+        memory.fade_shots(keep);
         memory.record_shots(self.bot.incoming());
         match &self.human {
-            Human::OnScreen { fleet, chosen: true, .. } => memory.record_layout(fleet),
+            Human::OnScreen { fleet, chosen: true, .. } => {
+                memory.fade_layouts(keep);
+                memory.record_layout(fleet);
+            }
             // A fleet the program drew is not a habit of the person.
             Human::OnScreen { chosen: false, .. } => {}
             // On paper the bot knows the ship cells only if it sank them all.
-            Human::OnPaper if self.bot.has_won() => memory.record_ship_cells(self.bot.knowledge().hit_mask()),
+            Human::OnPaper if self.bot.has_won() => {
+                memory.fade_layouts(keep);
+                memory.record_ship_cells(self.bot.knowledge().hit_mask());
+            }
             Human::OnPaper => {}
         }
         true
     }
 
-    /// True when the person answers the bot's shots by hand.
     /// True when the person won a game on paper: the bot then did not see
     /// the whole fleet, and the person can type it in.
     pub fn fleet_is_unknown(&self) -> bool {
@@ -198,23 +204,22 @@ impl Game {
         if !self.fleet_is_unknown() {
             return Err("The fleet is only asked for after a game on paper that you won.".to_string());
         }
-        let knowledge = self.bot.knowledge();
-        for &(cell, outcome) in knowledge.history() {
-            let on_ship = fleet.occupied() & cell.bit() != 0;
-            if on_ship != outcome.is_hit() {
-                let said = if outcome.is_hit() { "a hit" } else { "a miss" };
-                return Err(format!("This fleet does not fit the game: you answered {said} at {cell}."));
-            }
-            if let Outcome::Sunk(kind) = outcome {
-                if fleet.mask(kind) & cell.bit() == 0 || fleet.mask(kind) & !knowledge.hit_mask() != 0 {
-                    return Err(format!("This fleet does not fit the game: you said the {kind} sank at {cell}."));
-                }
+        // Replay the game on this fleet: every answer must come out the same.
+        let mut board = TargetBoard::new(fleet.clone());
+        for &(cell, said) in self.bot.knowledge().history() {
+            let truth = board.fire(cell).map_err(|e| format!("{cell}: {e}"))?;
+            if truth != said {
+                return Err(format!(
+                    "This fleet does not fit the game: at {cell} you answered \"{said}\", and this fleet gives \"{truth}\"."
+                ));
             }
         }
+        memory.fade_layouts(LearnConfig::ON.keep);
         memory.record_layout(fleet);
         Ok(())
     }
 
+    /// True when the person answers the bot's shots by hand.
     pub fn on_paper(&self) -> bool {
         matches!(self.human, Human::OnPaper)
     }

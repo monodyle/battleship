@@ -32,9 +32,12 @@ pub fn run(mut args: Args) -> Result<(), String> {
         None => None,
     };
     let mut rng = StdRng::seed_from_u64(seed);
+    // What the bot remembers is about fleets the person laid out. A fleet
+    // that the program draws now has nothing to do with it.
+    let persons_fleet = paper || fleet_text.is_some();
     let bot = match (&opponent, &memory_file, &strategy) {
         // The bot learns only when it plays its own strategy.
-        (Some(name), Some(path), None) => {
+        (Some(name), Some(path), None) if persons_fleet => {
             // Find out now, not after the game, if the memory cannot be saved.
             Memory::check_writable(path)?;
             let memory = Memory::load(path)?;
@@ -50,7 +53,12 @@ pub fn run(mut args: Args) -> Result<(), String> {
             if let (Some(name), Some(path)) = (&opponent, &memory_file) {
                 Memory::check_writable(path)?;
                 println!("Opponent {name}: I remember {}.", Memory::load(path)?.summary());
-                println!("With --strategy the bot records the game and does not use what it remembers.");
+                if strategy.is_some() {
+                    println!("With --strategy the bot records the game and does not use what it remembers.");
+                } else {
+                    println!("The program draws your fleet at random this time, so I shoot as against a stranger.");
+                    println!("Give your own fleet with --fleet or --paper, and I will use what I remember.");
+                }
             }
             let name = strategy.clone().unwrap_or_else(|| DEFAULT.to_string());
             let shooter = by_name(&name, rng.next_u64()).ok_or(format!("unknown strategy {name:?}"))?;
@@ -74,11 +82,17 @@ pub fn run(mut args: Args) -> Result<(), String> {
         // another window is not lost.
         let mut memory = Memory::load(path)?;
         if game.remember(&mut memory) {
-            if game.fleet_is_unknown() {
-                ask_for_the_fleet(&game, &mut memory)?;
-            }
             memory.save(path)?;
             println!("Saved to {}: {}.", path.display(), memory.summary());
+            if game.fleet_is_unknown() {
+                if let Some(fleet) = ask_for_the_fleet(&game)? {
+                    // The prompt may have waited long: load again.
+                    let mut memory = Memory::load(path)?;
+                    game.remember_paper_fleet(&mut memory, &fleet)?;
+                    memory.save(path)?;
+                    println!("Saved to {}: {}.", path.display(), memory.summary());
+                }
+            }
         } else {
             println!("The game did not end, so nothing was remembered.");
         }
@@ -88,7 +102,8 @@ pub fn run(mut args: Args) -> Result<(), String> {
 
 /// After a paper game the person won, the bot has not seen the whole fleet.
 /// The person may type it in, so that the bot learns from its losses too.
-fn ask_for_the_fleet(game: &Game, memory: &mut Memory) -> Result<(), String> {
+/// Returns a fleet that fits every answer of the game, or `None`.
+fn ask_for_the_fleet(game: &Game) -> Result<Option<Fleet>, String> {
     println!("You won, so I did not see your whole fleet. Type it in and I will remember it.");
     println!("Like this: carrier:A1:h,battleship:B3:v,cruiser:D5:h,submarine:F7:v,destroyer:J1:v");
     for _ in 0..3 {
@@ -100,14 +115,17 @@ fn ask_for_the_fleet(game: &Game, memory: &mut Memory) -> Result<(), String> {
         if read == 0 || line.trim().is_empty() {
             break;
         }
-        match parse_fleet(line.trim()).and_then(|fleet| game.remember_paper_fleet(memory, &fleet)) {
-            Ok(()) => {
+        // Try it on a scratch memory first.
+        let checked = parse_fleet(line.trim())
+            .and_then(|fleet| game.remember_paper_fleet(&mut Memory::new(), &fleet).map(|()| fleet));
+        match checked {
+            Ok(fleet) => {
                 println!("Thank you. I will remember this fleet.");
-                return Ok(());
+                return Ok(Some(fleet));
             }
             Err(problem) => println!("! {problem}"),
         }
     }
     println!("No fleet was added.");
-    Ok(())
+    Ok(None)
 }

@@ -405,11 +405,17 @@ fn the_bot_of_a_game_uses_what_it_remembers_of_the_opponent() {
     let needs_plain = shots_to_sink(&mut bot(1), &favourite);
     let needs_learned = shots_to_sink(&mut learning_bot(&memory, &mut StdRng::seed_from_u64(1)), &favourite);
     assert!(needs_learned <= 25 && needs_learned + 10 <= needs_plain, "{needs_learned} against {needs_plain}");
-    // The bot still wins when the person plays another fleet this time.
-    let other = fleet(43);
-    let mut learned = learning_bot(&memory, &mut StdRng::seed_from_u64(1));
-    assert!(shots_to_sink(&mut learned, &other) <= 100);
-    assert_eq!(learned.illegal_shots(), 0);
+    // When the person plays other fleets this time, the bot still plays
+    // legal games, and the false lead costs it a bounded number of shots.
+    let (mut with_memory, mut without) = (0, 0);
+    for seed in 43..63 {
+        let other = fleet(seed);
+        let mut learned = learning_bot(&memory, &mut StdRng::seed_from_u64(1));
+        with_memory += shots_to_sink(&mut learned, &other);
+        assert_eq!(learned.illegal_shots(), 0);
+        without += shots_to_sink(&mut bot(1), &other);
+    }
+    assert!(with_memory <= without + 20 * 15, "{with_memory} against {without}");
 }
 
 #[test]
@@ -448,4 +454,126 @@ fn after_a_win_on_paper_the_person_can_type_the_fleet_in() {
     // The true fleet is remembered, ship by ship.
     game.remember_paper_fleet(&mut memory, &human_fleet).unwrap();
     assert_eq!((memory.layouts(), memory.full_layouts()), (1.0, 1.0));
+}
+
+/// A paper game that the person wins at once, after the bot's shots got the
+/// given answers. The bot's fleet is `fleet(5)`.
+fn lost_paper_game(answers: &[&str]) -> Game {
+    let (mut game, _) = Game::new(bot(5), Human::OnPaper, true);
+    let mut answers = answers.iter();
+    let mut targets = cells_of(&fleet(5)).into_iter();
+    loop {
+        match game.turn() {
+            Turn::BotWaits(_) => {
+                game.handle(answers.next().copied().unwrap_or("m")).unwrap();
+            }
+            Turn::HumanShoots => {
+                game.handle(&targets.next().unwrap().to_string()).unwrap();
+            }
+            Turn::Over { human_won } => {
+                assert!(human_won);
+                return game;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_typed_fleet_must_give_the_same_answers_as_the_game() {
+    use battleship::memory::Memory;
+    // The bot's first two shots, found by a dry run with misses only.
+    let dry = lost_paper_game(&[]);
+    let shots: Vec<Cell> = dry.bot().knowledge().history().iter().map(|(c, _)| *c).collect();
+    let (first, second) = (shots[0], shots[1]);
+    assert_ne!(first, second);
+    // In the real game the person answers "hit" to the first shot and
+    // "miss" to all others.
+    let game = lost_paper_game(&["h"]);
+    let history = game.bot().knowledge().history().to_vec();
+    assert_eq!(history[0], (first, Outcome::Hit));
+    let shot = |cell: Cell| history.iter().any(|(c, _)| *c == cell);
+    // A fleet with a ship on the first cell and on no other shot cell fits.
+    // Search the random fleets for one, and for the faults.
+    let mut fits = None;
+    let mut miss_on_ship = None;
+    let mut hit_on_water = None;
+    for seed in 0..20_000 {
+        let f = fleet(seed);
+        let on = |cell: Cell| f.occupied() & cell.bit() != 0;
+        let others_clear = history[1..].iter().all(|(c, _)| !on(*c));
+        if on(first) && others_clear && fits.is_none() {
+            fits = Some(f);
+        } else if on(first) && !others_clear && miss_on_ship.is_none() {
+            miss_on_ship = Some(f);
+        } else if !on(first) && hit_on_water.is_none() {
+            hit_on_water = Some(f);
+        }
+    }
+    let _ = shot;
+    let mut memory = Memory::new();
+    assert!(game.remember_paper_fleet(&mut memory, &hit_on_water.unwrap()).is_err());
+    assert!(game.remember_paper_fleet(&mut memory, &miss_on_ship.unwrap()).is_err());
+    assert_eq!(memory.layouts(), 0.0);
+    if let Some(f) = fits {
+        game.remember_paper_fleet(&mut memory, &f).unwrap();
+        assert_eq!(memory.layouts(), 1.0);
+    }
+}
+
+#[test]
+fn a_typed_fleet_is_replayed_ship_by_ship() {
+    use battleship::memory::Memory;
+    // The person says "hit" twice for two cells next to each other and never
+    // "sunk". A typed fleet with the destroyer on exactly these two cells
+    // would have given "sunk destroyer" at the second, so it is refused.
+    let dry = lost_paper_game(&["h"]);
+    let history = dry.bot().knowledge().history().to_vec();
+    let (first, second) = (history[0].0, history[1].0);
+    assert!(first.neighbors().any(|n| n == second), "the bot shoots next to its hit");
+    let game = lost_paper_game(&["h", "h"]);
+    let history = game.bot().knowledge().history().to_vec();
+    // Search the random fleets for one with the destroyer on exactly these
+    // two cells and no other ship on a cell that was shot.
+    let pair = first.bit() | second.bit();
+    let shot_mask = history.iter().fold(0u128, |m, (c, _)| m | c.bit());
+    let typed = (0..400_000)
+        .map(fleet)
+        .find(|f| f.mask(ShipKind::Destroyer) == pair && f.occupied() & shot_mask == pair)
+        .expect("some random fleet has the destroyer there");
+    let mut memory = Memory::new();
+    let problem = game.remember_paper_fleet(&mut memory, &typed).unwrap_err();
+    assert!(problem.contains("sunk"), "{problem}");
+    assert_eq!(memory.layouts(), 0.0);
+}
+
+#[test]
+fn each_part_of_the_memory_fades_only_when_a_game_adds_to_it() {
+    use battleship::memory::Memory;
+    let human_fleet = fleet(99);
+    let mut start = Memory::new();
+    start.record_layout(&fleet(98));
+    start.record_shots(&[(Cell::parse("A1").unwrap(), Outcome::Miss)]);
+    let play = |chosen: bool, finish: bool| {
+        let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet.clone(), chosen };
+        let (mut game, _) = Game::new(bot(3), human, false);
+        let targets = cells_of(&fleet(3));
+        let count = if finish { targets.len() } else { 3 };
+        for cell in &targets[..count] {
+            game.handle(&cell.to_string()).unwrap();
+        }
+        let mut memory = start.clone();
+        let done = game.remember(&mut memory);
+        (done, memory)
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    // The person's own fleet: both parts fade once and grow by one game.
+    let (done, memory) = play(true, true);
+    assert!(done && close(memory.layouts(), 1.98) && close(memory.shot_games(), 1.98), "{}", memory.summary());
+    // A fleet the program drew: the layouts neither fade nor grow.
+    let (done, memory) = play(false, true);
+    assert!(done && close(memory.layouts(), 1.0) && close(memory.shot_games(), 1.98), "{}", memory.summary());
+    // An open game changes nothing.
+    let (done, memory) = play(true, false);
+    assert!(!done);
+    assert_eq!(memory, start);
 }
