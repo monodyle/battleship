@@ -148,6 +148,23 @@ impl Game {
         }
     }
 
+    /// Writes what this game showed about the person into a memory: the
+    /// person's shots, and the person's layout as far as it is known.
+    /// Returns false while the game is not over.
+    pub fn remember(&self, memory: &mut crate::memory::Memory) -> bool {
+        if !matches!(self.turn, Turn::Over { .. }) {
+            return false;
+        }
+        memory.record_shots(self.bot.incoming());
+        match &self.human {
+            Human::OnScreen { fleet, .. } => memory.record_layout(fleet),
+            // On paper the bot knows the ship cells only if it sank them all.
+            Human::OnPaper if self.bot.has_won() => memory.record_ship_cells(self.bot.knowledge().hit_mask()),
+            Human::OnPaper => {}
+        }
+        true
+    }
+
     /// True when the person answers the bot's shots by hand.
     pub fn on_paper(&self) -> bool {
         matches!(self.human, Human::OnPaper)

@@ -6,7 +6,7 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 ## Open, ranked
 
 1. **Posterior over whole layouts.** Count or sample layouts that agree with every hit, miss, and sunk ship. C. Liam Brown's calculator does this.
-2. **Opponent memory**: where the opponent places ships and shoots, saved between games. (goal 4)
+2. **Learning benchmark**: simulated opponents with habits (ships on the edges, favourite layouts, a fixed search order, a change of habits), series of games, the same series with and without the memory.
 3. **Use the memory**: a prior for shooting, and ship placement away from the opponent's early shots. Measure the gain and the guards.
 4. Speed of one move at p95, in each phase of the game.
 5. Ship placement of the bot against a strong shooter.
@@ -27,6 +27,7 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 | 4 | improve (research turn 001) | `density`: count where each ship afloat can lie, shoot the most likely cell (Berry's method) | KEEP. 61.06 -> 44.06 shots on set A, 61.16 -> 44.27 on set B (10,000 games each). 44.28 over 400,000 games. p95 per move 0.006 ms. |
 | 5 | build | Battle helper: `battleship assist`. The person enters m, h, or s <ship> and gets the next shot; undo, board, new game, start from a list of shots | 49 tests pass (12 new). A full game through the helper works; the helper prints the think time of each answer, under 0.05 ms with `density`. Played as a user: see the new pain points in the list above. |
 | 6 | build | Full game as a bot: `battleship play`. The bot places its ships, shoots, and answers shots. The person's fleet is random, typed in, or kept on paper (`--paper`) | 62 tests pass (13 new). In a paper game a wrong answer can be taken back with `u`. Two bots play the same game through the bot interface and through the arena, with the same winner. |
+| 7 | build | Opponent memory: counts of where the opponent's ships lay and of the opponent's search order, one text file per opponent; `play --opponent NAME` loads and saves it | 72 tests pass (10 new). The memory is recorded and saved, and not used yet. |
 
 ## Sources
 

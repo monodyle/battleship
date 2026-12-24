@@ -5,6 +5,7 @@
 //! - [`strategy`] holds the shooting strategies. They see only the answers.
 //! - [`arena`] lets strategies shoot at hidden fleets.
 //! - [`bot`] plays one side of a full game.
+//! - [`memory`] remembers an opponent between games.
 //! - [`bench`] measures strategies on fixed boards.
 //! - [`ui`] is the terminal interface: the battle helper and the game.
 //! - [`cli`] reads the command line and prints.
@@ -14,5 +15,6 @@ pub mod bench;
 pub mod bot;
 pub mod cli;
 pub mod engine;
+pub mod memory;
 pub mod strategy;
 pub mod ui;

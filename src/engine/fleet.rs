@@ -68,7 +68,7 @@ impl fmt::Display for ShipKind {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum Orientation {
     /// The ship runs to the right of its origin.
     Horizontal,

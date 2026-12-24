@@ -318,3 +318,50 @@ fn a_mistaken_last_answer_on_paper_can_be_taken_back_in_the_loop() {
     assert_eq!(text.matches("Took back").count(), 1);
     assert_eq!(game.turn(), Turn::Over { human_won: false });
 }
+
+#[test]
+fn a_finished_game_is_remembered() {
+    use battleship::memory::Memory;
+    // On screen: the person's layout is known ship by ship.
+    let human_fleet = fleet(99);
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet.clone() };
+    let (mut game, _) = Game::new(bot(3), human, false);
+    let mut memory = Memory::new();
+    assert!(!game.remember(&mut memory), "an open game is not remembered");
+    assert_eq!(memory, Memory::new());
+    let targets = cells_of(&fleet(3));
+    for cell in &targets {
+        game.handle(&cell.to_string()).unwrap();
+    }
+    assert!(game.remember(&mut memory));
+    assert_eq!((memory.layouts(), memory.full_layouts(), memory.shot_games()), (1.0, 1.0, 1.0));
+    for cell in Cell::all() {
+        assert_eq!(memory.ship_count(cell) == 1.0, human_fleet.occupied() & cell.bit() != 0);
+    }
+    // The person searched A1 first... the first target cell has place 1.
+    assert_eq!(memory.mean_search_rank(targets[0]), Some(1.0));
+
+    // On paper, after a win of the bot: the 17 cells are known, the ships are not.
+    let mut referee = TargetBoard::new(fleet(7));
+    let (mut game, _) = Game::new(bot(5), Human::OnPaper, true);
+    let water: Vec<Cell> = Cell::all().filter(|c| fleet(5).occupied() & c.bit() == 0).collect();
+    let mut water = water.into_iter();
+    loop {
+        match game.turn() {
+            Turn::BotWaits(cell) => {
+                let answer = truthful(&mut referee, cell);
+                game.handle(&answer).unwrap();
+            }
+            Turn::HumanShoots => {
+                game.handle(&water.next().unwrap().to_string()).unwrap();
+            }
+            Turn::Over { .. } => break,
+        }
+    }
+    let mut memory = Memory::new();
+    assert!(game.remember(&mut memory));
+    assert_eq!((memory.layouts(), memory.full_layouts(), memory.shot_games()), (1.0, 0.0, 1.0));
+    for cell in Cell::all() {
+        assert_eq!(memory.ship_count(cell) == 1.0, fleet(7).occupied() & cell.bit() != 0);
+    }
+}

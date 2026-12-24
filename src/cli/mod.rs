@@ -22,6 +22,9 @@ Commands:
                      default: a random fleet)
             --paper (keep your fleet on paper and answer the bot's shots yourself)
             --bot-first  --strategy NAME  --seed N
+            --opponent NAME (remember this opponent: layouts and shots are
+                    saved after each finished game)
+            --memory-dir DIR (default: battleship-memory)
   bench     Play many games from fixed seeds and print strength and speed
             --games N (default 10000)  --set A|B (default A)
             --strategies a,b,c (default all; the first is the reference)
