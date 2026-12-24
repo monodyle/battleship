@@ -6,7 +6,7 @@ use battleship::habits::placement_weights;
 use battleship::learner::{LearnConfig, Learner};
 use battleship::memory::Memory;
 use battleship::opponent::{Opponent, KINDS};
-use battleship::strategy::{by_name, Density, Posterior, DEFAULT};
+use battleship::strategy::{by_name, Density, Mixing, Posterior, DEFAULT};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::time::{Duration, Instant};
@@ -69,7 +69,7 @@ fn without_games_or_when_switched_off_the_bot_shoots_as_before() {
         }
         // Equal weights are no weights.
         let ones = FLEET.map(|kind| vec![1.0; 2 * SIZE * (SIZE + 1 - kind.len())]);
-        assert_eq!(play_solo_traced(&mut Density::with_weights(ones), fleet).1, plain);
+        assert_eq!(play_solo_traced(&mut Density::with_weights(ones).mixed(Mixing::DEFAULT, 1), fleet).1, plain);
     }
 }
 

@@ -120,19 +120,24 @@ Shots to sink a fleet, 10,000 uniform random fleets (seed set A / seed set B). L
 | `random` | 95.36 / 95.37 | 97 | under 0.01 ms |
 | `hunt` | 66.33 / 65.95 | 67 | under 0.01 ms |
 | `hunt-parity` | 61.06 / 61.16 | 62 | under 0.01 ms |
-| `density` (default) | 44.06 / 44.27 | 44 | under 0.01 ms |
+| `density` | 44.06 / 44.27 | 44 | under 0.01 ms |
+| `density-mixed` (default) | 44.27 / 44.48 | 44 | under 0.01 ms |
 | `posterior` | 44.36 / 44.48 | 44 | 1.7 ms |
+
+`density-mixed` is `density` with a random choice among near-best cells, so that an opponent cannot learn where the bot looks first and last. Over 400,000 games it needs about 0.07 shots more than `density` on random fleets. Against an opponent that learns the bot's search it needs 44.5 shots where `density` needs 49.7. `battleship mixing` re-runs the numbers behind this choice.
 
 What the learning gains over a series of 50 games against one opponent (400 series, set A / set B):
 
 | Opponent habit | Gain |
 |---|---|
-| Ships tend to the edges | the bot needs 0.68 / 0.64 fewer shots |
-| Ships tend to the middle | 1.31 / 1.35 fewer shots |
-| Ships tend to one quarter | 1.39 / 1.22 fewer shots |
-| Always one of three layouts | 22.7 / 23.1 fewer shots |
+| Ships tend to the edges | the bot needs 0.55 / 0.49 fewer shots |
+| Ships tend to the middle | 1.83 / 2.01 fewer shots (see the note below) |
+| Ships tend to one quarter | 1.40 / 1.18 fewer shots |
+| Always one of three layouts | 22.7 / 22.8 fewer shots |
 | Searches in a fixed order | the opponent needs 6.1 / 6.2 more shots |
-| No habit | no change (-0.02 / 0.00 shots) |
+| No habit | no change (0.00 / -0.03 shots) |
+
+Note: the default search leans a little to the border. Against a player who hides in the middle, the bot therefore starts about 1 shot worse than `density` and wins most of that back once it knows the player. The larger gain in that row comes from the weaker start, not from better shooting.
 
 The full record, with every change that was tried and dropped, is in `docs/research/`:
 

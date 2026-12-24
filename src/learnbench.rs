@@ -53,6 +53,11 @@ pub fn decide(bot_needs: usize, opponent_needs: usize, bot_first: bool) -> (bool
 
 /// Plays one series of `games` games against a new opponent of this kind.
 pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, config: LearnConfig) -> Option<SeriesResult> {
+    play_series_against(kind, base_seed, series, games, config, LearnConfig::ON)
+}
+
+/// The same, with other settings for the opponent that learns.
+pub fn play_series_against(kind: &str, base_seed: u64, series: usize, games: usize, config: LearnConfig, rival: LearnConfig) -> Option<SeriesResult> {
     // Each kind of opponent gets seeds of its own, so that the rows of the
     // benchmark are independent of each other.
     let base_seed = kind.bytes().fold(base_seed, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
@@ -60,7 +65,7 @@ pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, conf
     let mut learner = Learner::new(Memory::new(), config);
     // An opponent that learns is the learning bot on the other side. It
     // learns in both arms, so the arms differ only in what our bot does.
-    let mut rival = opponent.kind.learns.then(|| Learner::new(Memory::new(), LearnConfig::ON));
+    let mut rival = opponent.kind.learns.then(|| Learner::new(Memory::new(), rival));
     let mut result = SeriesResult::default();
     for game in 0..games {
         let mut opponent_rng = StdRng::seed_from_u64(seed(base_seed, series, game, 2));
@@ -96,8 +101,12 @@ pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, conf
 }
 
 /// Both arms of many series, on `threads` threads: `(without, with)` per series.
+/// The rule for the random choices of the shooter (`with.mixing`) holds for
+/// both arms and for the opponent that learns: all of them are the same bot.
 pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnConfig, threads: usize) -> Option<Vec<(SeriesResult, SeriesResult)>> {
     Opponent::new(kind, 0)?;
+    let off = LearnConfig { mixing: with.mixing, ..LearnConfig::OFF };
+    let rival = LearnConfig { mixing: with.mixing, ..LearnConfig::ON };
     let threads = threads.clamp(1, series.max(1));
     let mut out: Vec<Option<(SeriesResult, SeriesResult)>> = vec![None; series];
     std::thread::scope(|scope| {
@@ -107,9 +116,9 @@ pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnC
                     (t..series)
                         .step_by(threads)
                         .map(|s| {
-                            let off = play_series(kind, base_seed, s, games, LearnConfig::OFF).expect("known kind");
-                            let on = play_series(kind, base_seed, s, games, with).expect("known kind");
-                            (s, (off, on))
+                            let without = play_series_against(kind, base_seed, s, games, off, rival).expect("known kind");
+                            let on = play_series_against(kind, base_seed, s, games, with, rival).expect("known kind");
+                            (s, (without, on))
                         })
                         .collect::<Vec<_>>()
                 })

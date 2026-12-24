@@ -2,15 +2,20 @@ use super::Args;
 use crate::hiding::Score;
 use crate::learnbench::{mean_se, run, SeriesResult};
 use crate::learner::LearnConfig;
+use crate::strategy::Mixing;
 use crate::opponent::{KINDS, SWITCH_AT};
+
+/// The seeds of the two sets.
+pub const SET_A: u64 = 0x1EA2_A000;
+pub const SET_B: u64 = 0x1EA2_B000;
 
 pub fn run_command(mut args: Args) -> Result<(), String> {
     let series: usize = args.take("series", 200)?;
     let games: usize = args.take("games", 50)?;
     let set = args.take_text("set")?.unwrap_or_else(|| "A".to_string());
     let base_seed: u64 = match set.as_str() {
-        "A" | "a" => 0x1EA2_A000,
-        "B" | "b" => 0x1EA2_B000,
+        "A" | "a" => SET_A,
+        "B" | "b" => SET_B,
         _ => return Err("--set must be A or B".to_string()),
     };
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
@@ -32,6 +37,9 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
     with.hiding.jitter = args.take("jitter", with.hiding.jitter)?;
     if let Some(name) = args.take_text("score")? {
         with.hiding.score = Score::by_name(&name).ok_or("--score must be cells, ships, last, replay or replay-any")?;
+    }
+    if let Some(text) = args.take_text("mixing")? {
+        with.mixing = Mixing::parse(&text).ok_or(format!("--mixing: cannot read the rule {text:?}"))?;
     }
     args.finish()?;
     if with.hiding.draws == 0 || !with.hiding.gate.is_finite() || !(0.0..=100.0).contains(&with.hiding.jitter) {

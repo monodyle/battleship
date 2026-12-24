@@ -91,7 +91,8 @@ pub fn run(mut args: Args) -> Result<(), String> {
         };
         Human::OnScreen { board: TargetBoard::new(fleet.clone()), fleet, chosen }
     };
-    let (game, opening) = Game::new(bot, human, bot_first);
+    let (mut game, opening) = Game::new(bot, human, bot_first);
+    game.set_hint_seed(rng.next_u64());
     let stdin = std::io::stdin();
     let game = run_loop(game, &opening, stdin.lock(), std::io::stdout()).map_err(|e| e.to_string())?;
     if let Some(path) = &memory_file {

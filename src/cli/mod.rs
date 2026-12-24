@@ -5,6 +5,7 @@ mod assist;
 mod bench;
 mod heatmap;
 mod learn;
+mod mixing;
 mod play;
 
 pub use args::Args;
@@ -14,9 +15,10 @@ Usage: battleship <command> [options]
 
 Commands:
   assist    Battle helper: enter the answer to each shot, get the next shot
-            --strategy NAME (default: the strongest)  --seed N
+            --strategy NAME (default: density-mixed)  --seed N
             --shots E5:m,D4:h,D5:s:destroyer (start from these shots)
-            --once (print the next shot and stop)
+            --once (print the next shot and stop; the seed is then 1 if not given,
+                    so that calls for one game belong together)
   play      Play a full game against the bot
             --fleet carrier:A1:h,battleship:B3:v,cruiser:D5:h,submarine:F7:v,destroyer:J1:v
                     (your ships: first cell, then h = to the right or v = down;
@@ -39,6 +41,12 @@ Commands:
             --no-layouts / --no-shots (switch one use of the memory off)
             --draws N  --score cells|ships|last|replay|replay-any  --jitter X  --gate X
                     (how the bot places its ships, see src/hiding.rs)
+            --mixing RULE (random choices of the bot's shooter, also when it is the
+                    opponent `learner`; `fixed` = the shooter before turn 005)
+  mixing    Compare rules for the random choices of the shooter
+            --rules RULE,RULE,... (default ties,default)  with RULE = default, or name:first:last:hunt|all:border:map
+                    (names: fixed ties share colour wavecolour noise wave, see src/strategy/mixing.rs)
+            --games N (default 40000)  --series N (default 60)  --set A|B  --threads N
   opponents   List the simulated opponents
   strategies  List the strategies
   heatmap   How often each cell holds a ship in a random layout
@@ -59,6 +67,7 @@ pub fn run(raw: &[String]) -> i32 {
         "assist" => assist::run(args),
         "play" => play::run(args),
         "learn" => learn::run_command(args),
+        "mixing" => mixing::run_command(args),
         "opponents" => {
             for k in crate::opponent::KINDS {
                 println!("{:<11} {}", k.name, k.about);
@@ -67,7 +76,7 @@ pub fn run(raw: &[String]) -> i32 {
         }
         "strategies" => {
             for e in crate::strategy::STRATEGIES {
-                println!("{:<12} {}", e.name, e.about);
+                println!("{:<14} {}", e.name, e.about);
             }
             args.finish()
         }

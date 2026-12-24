@@ -60,18 +60,27 @@ pub struct Game {
     /// After an undo: the bot was waiting for an answer to a later shot, so
     /// it shoots again once the corrected answer is in.
     bot_owes_a_shot: bool,
+    /// The seed of the hints in this game. It has nothing to do with the
+    /// bot's fleet.
+    hint_seed: u64,
 }
 
 impl Game {
     /// Starts a game. The text shows the boards and, if the bot moves
     /// first, its first shot.
     pub fn new(bot: Bot, human: Human, bot_first: bool) -> (Game, String) {
-        let mut game = Game { bot, human, turn: Turn::HumanShoots, bot_owes_a_shot: false };
+        let mut game = Game { bot, human, turn: Turn::HumanShoots, bot_owes_a_shot: false, hint_seed: 0 };
         let mut text = game.boards();
         if bot_first {
             game.bot_shoots(&mut text);
         }
         (game, text)
+    }
+
+    /// Sets the seed of the hints, so that they search in another order in
+    /// each game.
+    pub fn set_hint_seed(&mut self, seed: u64) {
+        self.hint_seed = seed;
     }
 
     pub fn turn(&self) -> Turn {
@@ -270,9 +279,10 @@ impl Game {
         for &(cell, outcome) in self.bot.incoming() {
             known.record(cell, outcome).expect("the answers of the bot fit");
         }
-        // The same advice as the battle helper gives.
-        let (cell, chances) =
-            super::assist::advise(&mut crate::strategy::Density::new(), &crate::strategy::Posterior::new(), &known);
+        // The same advice as the battle helper gives: the default strategy
+        // with the seed of this game.
+        let mut shooter = crate::strategy::by_name(crate::strategy::DEFAULT, self.hint_seed).expect("the default exists");
+        let (cell, chances) = super::assist::advise(shooter.as_mut(), &crate::strategy::Posterior::new(), &known);
         match chances {
             Some(chances) => format!("Hint: {cell}, hit chance {:.0}%.\n", chances[cell.index()] * 100.0),
             None => format!("Hint: {cell}.\n"),

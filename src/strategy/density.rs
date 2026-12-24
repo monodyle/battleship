@@ -1,3 +1,4 @@
+use super::mixing::{Mixing, Tastes};
 use super::{Knowledge, Shooter};
 use crate::engine::layout::placements;
 use crate::engine::{Cell, Outcome, CELLS, FLEET, SIZE};
@@ -15,18 +16,21 @@ const HIT_WEIGHT: f64 = 6.0;
 /// article. The ships are counted one by one, so it does not notice that two
 /// ships cannot share a cell.
 ///
-/// It makes no random choices: the same position gives the same shot.
+/// Without [`Density::mixed`] it makes no random choices: the same position
+/// gives the same shot.
 pub struct Density {
     /// Every placement on the empty board, by ship, in `FLEET` order.
     placements: [Vec<u128>; 5],
     /// How likely each placement is before the first shot, against the
     /// average place of the ship. `None` counts them all the same.
     weights: Option<[Vec<f64>; 5]>,
+    /// The random choices of this game. `None` always takes the best cell.
+    tastes: Option<Tastes>,
 }
 
 impl Density {
     pub fn new() -> Density {
-        Density { placements: FLEET.map(|kind| placements(SIZE, SIZE, kind.len())), weights: None }
+        Density { placements: FLEET.map(|kind| placements(SIZE, SIZE, kind.len())), weights: None, tastes: None }
     }
 
     /// Each placement of a ship afloat counts with its weight. `weights` has
@@ -40,6 +44,12 @@ impl Density {
             assert!(list.iter().all(|w| w.is_finite() && *w >= 0.0), "a weight is negative or not finite");
         }
         Density { weights: Some(weights), ..plain }
+    }
+
+    /// The same shooter with random choices among good cells. The seed fixes
+    /// them for a whole game: the same seed and position give the same shot.
+    pub fn mixed(self, mixing: Mixing, seed: u64) -> Density {
+        Density { tastes: Some(Tastes::new(mixing, seed)), ..self }
     }
 
     /// For each sunk ship, the placements that fit its "sunk" answer.
@@ -128,6 +138,9 @@ impl Density {
 impl Shooter for Density {
     fn next_shot(&mut self, knowledge: &Knowledge) -> Cell {
         let scores = self.scores(knowledge);
+        if let Some(tastes) = &self.tastes {
+            return tastes.choose(knowledge, &scores);
+        }
         // Ties go to the cells where row + column is odd, then to the first
         // cell. On average this is as good as preferring the centre, and the
         // slowest games are about one shot shorter.

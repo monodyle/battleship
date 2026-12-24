@@ -18,7 +18,8 @@ Other commands:
   u   undo the last answer      b   show the board
   c   show the hit chance of every open cell, in percent
   n   new game                  ?   this help          q   quit
-The default strategy suggests the shot that sank fleets soonest in the tests.
+The default strategy suggests one of the good shots, in another order in each
+game, so that an opponent cannot learn where you look first.
 Now and then another cell has a slightly higher hit chance.
 Early in a game the chances are estimates and can be off by about 1 point.
 ";
@@ -42,6 +43,9 @@ pub struct Session {
     shooter: Box<dyn Shooter>,
     knowledge: Knowledge,
     suggestion: Option<Cell>,
+    /// Makes the shooter of the next game, for `n`. Without it the same
+    /// shooter plays on.
+    renew: Option<Box<dyn FnMut() -> Box<dyn Shooter>>>,
     /// Counts the fleets that fit the answers, for the hit chances.
     judge: Posterior,
     /// The chance of a ship in each cell. `None` when no fleet fits the
@@ -61,6 +65,7 @@ impl Session {
             shooter,
             knowledge,
             suggestion: None,
+            renew: None,
             judge: Posterior::new(),
             chances: None,
             last_think: Duration::ZERO,
@@ -80,6 +85,12 @@ impl Session {
             knowledge.record(cell, outcome).map_err(|e| format!("{item:?}: {e}"))?;
         }
         Ok(Session::from_knowledge(shooter, knowledge))
+    }
+
+    /// Sets how the shooter of a new game is made. `n` then starts with a
+    /// new shooter, which can search in another order.
+    pub fn renew_with(&mut self, make: impl FnMut() -> Box<dyn Shooter> + 'static) {
+        self.renew = Some(Box::new(make));
     }
 
     pub fn knowledge(&self) -> &Knowledge {
@@ -181,6 +192,9 @@ impl Session {
             "c" | "chances" => return Reply::Info(self.chance_board()),
             "n" | "new" => {
                 self.knowledge = Knowledge::new();
+                if let Some(make) = &mut self.renew {
+                    self.shooter = make();
+                }
                 return self.after_change();
             }
             "u" | "undo" => {

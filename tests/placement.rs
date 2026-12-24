@@ -7,7 +7,7 @@ use battleship::learnbench::{decide, mean_se, play_series};
 use battleship::learner::{LearnConfig, Learner};
 use battleship::memory::Memory;
 use battleship::opponent::{Opponent, KINDS};
-use battleship::strategy::{Knowledge, Shooter};
+use battleship::strategy::{Knowledge, Mixing, Shooter};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -147,6 +147,37 @@ fn every_placed_fleet_is_legal() {
     }
 }
 
+/// The test `against_a_scanner_the_ships_lie_late_in_its_order` over 400
+/// scanners, with the fixed and with the default shooter.
+/// `cargo test --release --test placement scanner_numbers -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn scanner_numbers() {
+    for text in ["fixed", "default"] {
+        let config = LearnConfig { mixing: Mixing::parse(text).unwrap(), ..LearnConfig::ON };
+        let rows = parallel(400, |p| {
+            let personality = p as u64;
+            let opponent = Opponent::new("scanner", personality).unwrap();
+            let mut seen = 0.0;
+            let learner = after("scanner", personality, 30, config, |_, l| seen = pattern(&l.memory));
+            let met = |fleet: &Fleet| -> usize {
+                let at = |mask: u128| opponent.search_plan().iter().position(|c| mask & c.bit() != 0).unwrap();
+                fleet.placements().iter().map(|p| at(p.mask().unwrap())).sum()
+            };
+            let mut rng = StdRng::seed_from_u64(personality);
+            let (mut a, mut b) = (0, 0);
+            for _ in 0..200 {
+                a += met(&learner.place(&mut rng));
+                b += met(&Fleet::random(&mut rng));
+            }
+            ((a as f64 - b as f64) / 1000.0, seen)
+        });
+        let gains: Vec<f64> = rows.iter().map(|r| r.0).collect();
+        let (m, se) = mean_se(&gains);
+        println!("{text}: ships met later by: first 20 scanners {:.3}, all 400 {m:.3} +-{se:.3}, min {:.2}, pattern {:.0}", mean_se(&gains[..20]).0, gains.iter().fold(9.0f64, |a, b| a.min(*b)), mean_se(&rows.iter().map(|r| r.1).collect::<Vec<_>>()).0);
+    }
+}
+
 /// Asserts that this learner places like a bot without a memory, and leaves
 /// the random numbers at the same point.
 fn assert_places_as_before(learner: &Learner) {
@@ -204,7 +235,8 @@ fn against_a_scanner_the_ships_lie_late_in_its_order() {
     }
     gains.sort_by(f64::total_cmp);
     println!("ships met later by {gains:.1?} places");
-    assert!(mean_se(&gains).0 > 4.0, "{gains:?}");
+    // Over 400 scanners the mean is 3.97 +-0.03; 20 scanners scatter around it.
+    assert!(mean_se(&gains).0 > 3.5, "{gains:?}");
 }
 
 #[test]

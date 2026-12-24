@@ -45,6 +45,7 @@ The user asked for a run without questions, so the orchestrator filled every fie
 - Guards: against opponents without the habit (`none` first of all) the gain is not below -0.10 shots (or -0.5 points of win rate for placement); against `switcher` the gain over the whole series is not below -0.10 shots; tests pass; no illegal shots; p95 per move under 100 ms; the plain `bench` numbers do not move.
 - Baseline (turn 8 of the project, 400 series, set A), shots of the bot without memory: `none` 44.37, `edges` 46.14, `centre` 42.50, `corner` 44.65, `favourites` 44.39, `scanner` 44.34, `density` 44.26, `switcher` 44.27. The searchers need about 55 shots against the bot; the bot wins about 81% of the games against them and 50% against `density`.
 - The benchmark is deterministic. The standard error is taken over series.
+- Default shooter from turn 005: `density-mixed`. `density` stays in the list as the fixed reference.
 - Current kept state (turn 003): the bot weighs the places of each ship by a map fitted to the remembered layouts (`src/habits.rs`, weighted `density`), and old games fade (`keep` 0.98). Turn 004: when the remembered search of the opponent has a pattern beyond chance, the bot keeps the one of 20 random layouts that this search finds last (`src/hiding.rs`).
 
 ## Roles
@@ -120,6 +121,9 @@ Turn 000 is the baseline of the untouched project.
 
 - Turn 14 of the project (build, no research turn): against `learner`, the learning bot on the other side, a bot without memory wins 32% of the games and needs 49.9 shots (44.3 against uniform layouts). The learner hides its fleet where `density` looks last. This is the turn 004 result with the roles swapped (a consistency check). With memory on both sides the win rate is 50%, as it must be. Against `loose`, a searcher with noise of up to 15 places on each cell of its order, the placement gains +6.05 / +6.08 shots (A / B), as against the exact `scanner`.
 - Turn 14 of the project: the cost of predictable layouts, in play. The learner also learns our layouts. Against our hidden fleets it needs 49.74 shots, where plain `density` needs 49.83 (games 26 to 50: 51.25 against 51.32). So over a series in which both sides adapt, learning our layouts does not take the placement gain back. The side measurement of turn 004 (frozen memory, 50 layouts) said it would; the cause of the gap is not tested.
+- Turn 005: `density-mixed` (while hunting, a random choice among cells within 10% of the best score, one checkerboard colour per game, a random lean to the border; a found ship is finished as before) takes back what a learning opponent wins from a fixed search. Shots the bot needs against `learner`: 49.67 -> 44.54 (set A), 49.55 -> 44.40 (set B). Cost on uniform layouts: +0.07 +-0.02 shots (400,000 games, each set; my 100,000-game run of set B: +0.12 +-0.03).
+- Turn 005: about 60% of that gain exists because the mixed search stays under the learner's own test for a pattern. With the test off the gain is about 2.1 shots, and a careful hider could still win at least 3.8 shots, 4.4 when it picks from 100 layouts (side runs of the sub-agent).
+- Turn 005: the border lean makes the unknown-opponent bot better against `edges` (46.16 -> 45.77 on set B) and worse against `centre` (42.45 -> 43.64). With memory most of the loss goes (41.10 -> 41.63).
 
 ## Final report (required deliverable)
 
@@ -134,3 +138,4 @@ On completion: self-contained HTML at `docs/research/battleship/report/index.htm
 | 002 | strength | `posterior`: shoot the highest share of the full layouts that fit the answers | 44.06 (A) / 44.27 (B) | 44.36 (A) / 44.48 (B) | DISCARD (code kept for the helper and the learning, not as default) |
 | 003 | learning | weights per placement from the remembered layouts, in `density`; old games fade | gain 0 | soft habits +0.6 to +1.4 shots, exact repeats +23, no habit -0.02 / 0.00 (A / B) | KEEP |
 | 004 | learning | place the fleet where the remembered search of the opponent comes last (best of 20 layouts, gated by a test for a pattern) | gain 0 | `scanner` +6.14 / +6.19 shots for the opponent (A / B), `density` +5.56 / +5.62, random searchers 0.00 | KEEP |
+| 005 | learning | `density-mixed` as the default: random choice among near-best cells while hunting | 49.67 (A) / 49.55 (B) shots against `learner` | 44.54 (A) / 44.40 (B); uniform layouts +0.07 to +0.12 shots | KEEP |

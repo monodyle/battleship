@@ -5,7 +5,7 @@ use crate::engine::{Cell, Fleet, Outcome};
 use crate::habits::placement_weights;
 use crate::hiding::{self, Hiding};
 use crate::memory::Memory;
-use crate::strategy::{by_name, Density, Shooter, DEFAULT};
+use crate::strategy::{Density, Mixing, Shooter};
 use rand::RngCore;
 
 /// What the bot does with its memory.
@@ -20,14 +20,16 @@ pub struct LearnConfig {
     /// How much of the old counts is kept when a new game is recorded
     /// (1 = never forget).
     pub keep: f64,
+    /// The random choices of the shooter, with and without a memory.
+    pub mixing: Mixing,
 }
 
 impl LearnConfig {
     /// A bot that records but does not use what it recorded.
-    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0 };
+    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0, mixing: Mixing::DEFAULT };
     /// The settings the bot plays with. It forgets 2% per game: after a change
     /// of habits the old layouts then lose their say sooner.
-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98 };
+    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98, mixing: Mixing::DEFAULT };
 }
 
 pub struct Learner {
@@ -44,10 +46,10 @@ impl Learner {
     pub fn shooter(&self, seed: u64) -> Box<dyn Shooter> {
         if self.config.use_layouts {
             if let Some(weights) = placement_weights(&self.memory) {
-                return Box::new(Density::with_weights(weights));
+                return Box::new(Density::with_weights(weights).mixed(self.config.mixing, seed));
             }
         }
-        by_name(DEFAULT, seed).expect("the default strategy exists")
+        Box::new(Density::new().mixed(self.config.mixing, seed))
     }
 
     /// The bot's layout for the next game against this opponent.

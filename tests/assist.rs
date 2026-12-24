@@ -353,3 +353,26 @@ fn a_win_that_no_fleet_fits_is_reported() {
     s.handle("u");
     assert!(s.answers_fit());
 }
+
+#[test]
+fn a_new_game_can_start_with_a_new_shooter() {
+    // Without a maker, `n` keeps the shooter: the same opening again.
+    let mut s = Session::new(by_name(DEFAULT, 5).unwrap());
+    let first = s.suggestion().unwrap();
+    s.handle("m");
+    assert_eq!(s.handle("n"), Reply::Next(first));
+    // With a maker, each new game gets the next shooter.
+    let mut seed = 5u64;
+    let mut s = Session::new(by_name(DEFAULT, 5).unwrap());
+    s.renew_with(move || {
+        seed += 1;
+        by_name(DEFAULT, seed).unwrap()
+    });
+    let mut openings = std::collections::HashSet::new();
+    openings.insert(s.suggestion().unwrap());
+    for _ in 0..12 {
+        let Reply::Next(cell) = s.handle("n") else { panic!() };
+        openings.insert(cell);
+    }
+    assert!(openings.len() > 3, "{openings:?}");
+}

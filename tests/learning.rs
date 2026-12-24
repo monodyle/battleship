@@ -3,10 +3,10 @@
 
 use battleship::arena::play_solo;
 use battleship::engine::{Cell, Fleet, SIZE};
-use battleship::learnbench::{decide, mean_se, play_series, run};
+use battleship::learnbench::{decide, mean_se, play_series, play_series_against, run};
 use battleship::learner::LearnConfig;
 use battleship::opponent::{Opponent, KINDS, SWITCH_AT};
-use battleship::strategy::Knowledge;
+use battleship::strategy::{Knowledge, Mixing};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::collections::HashSet;
@@ -239,11 +239,15 @@ fn the_loose_searcher_keeps_to_its_order_only_roughly() {
 fn an_opponent_that_learns_beats_a_bot_that_does_not() {
     // The learning opponent is the bot's own learner on the other side. A
     // bot that ignores its memory loses most games against it, and a bot
-    // that learns too plays about level.
+    // that learns too plays about level. This holds for the shooter without
+    // random choices: the default one gives the opponent little to learn, see
+    // `a_learning_opponent_gains_less_from_the_mixed_shooter`.
+    let mixing = Mixing::parse("fixed").unwrap();
+    let (fixed_off, fixed_on) = (LearnConfig { mixing, ..LearnConfig::OFF }, LearnConfig { mixing, ..LearnConfig::ON });
     let (mut off_wins, mut on_wins, mut games) = (0.0, 0.0, 0.0);
     for series in 0..12 {
-        let off = play_series("learner", 5, series, 40, LearnConfig::OFF).unwrap();
-        let on = play_series("learner", 5, series, 40, LearnConfig::ON).unwrap();
+        let off = play_series_against("learner", 5, series, 40, fixed_off, fixed_on).unwrap();
+        let on = play_series_against("learner", 5, series, 40, fixed_on, fixed_on).unwrap();
         off_wins += off.wins[20..].iter().sum::<f64>();
         on_wins += on.wins[20..].iter().sum::<f64>();
         games += 20.0;

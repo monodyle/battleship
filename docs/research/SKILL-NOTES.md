@@ -122,3 +122,21 @@ Worked well:
 - Asking for the trial programs to live in the repo (`tests/` or a flag). The table of variants can now be re-run.
 - Asking for "how concentrated the bot's layouts become". The answer (41% against 21%) is the main limit of this change, and no guard would have shown it.
 - A second build turn on the main branch during the sub-agent's run, again with the touched files named. One file overlapped (`src/cli/mod.rs`); `git apply --3way` merged it.
+
+## Project turn 16 / research turn 005: random choice in the default shooter (KEEP)
+
+Part used: "Turn process", the brief template, guard metric, "Verdict rules", trap 4.
+
+In the way:
+
+1. **A guard that fails during the turn invites tuning to the guard.** The sub-agent's first setting failed one guard by 2.3 standard errors, the next setting passed at 1.4. The skill says "any failure = discard regardless of primary metric" and does not say whether a sub-agent may change a parameter and try again inside the turn. I allowed it, because it was done on set A before the confirm run, and I wrote the thin margin into the review. Wanted: a rule. For example "a parameter may be changed after a guard failure on the choose set; the checkpoint lists every failed setting; the confirm set runs once on the final one".
+2. **The benchmark opponent has a limit that the candidate can hide behind.** 60% of the measured gain exists because the simulated learner stops learning when it sees no pattern. The number is true for the benchmark and too high for a person. The skill's trap 4 asks to look for artifacts in a verdict; here the artifact is in the measuring tool, not in the candidate. The sub-agent found it because it asked what the gain would be without the opponent's gate. Wanted in the template: "say which part of the gain depends on a property of the test setup".
+3. **Existing tests had to change.** The charter says sub-agents must not weaken a test. Three tests assumed a shooter that opens every game the same way. The sub-agent edited them and asked me to rule. The skill has no category between "weaken a test" and "a test encoded the old behaviour". I let the fresh reviewer judge the edits.
+
+Wrong verdict by the skill: none.
+
+Worked well:
+
+- The brief said "tell me in the checkpoint if you had to touch other files". The sub-agent listed three, and the patch still applied.
+- The request to keep trial programs in the repo: the mixing sweep is a command now (`src/cli/mixing.rs`).
+- 400,000-game runs for a guard of 0.2 shots. At 10,000 games the cost read +0.21 with an error of 0.11, which would have been a coin flip on the guard.

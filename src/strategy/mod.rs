@@ -7,12 +7,14 @@
 mod density;
 mod hunt_target;
 mod knowledge;
+mod mixing;
 mod posterior;
 mod random;
 
 pub use density::Density;
 pub use hunt_target::HuntTarget;
 pub use knowledge::{Knowledge, KnowledgeError};
+pub use mixing::{Mixing, Rule};
 pub use posterior::{some_layout_fits, Posterior};
 pub use random::RandomShooter;
 
@@ -59,14 +61,21 @@ pub const STRATEGIES: &[Entry] = &[
         build: |_| Box::new(Density::new()),
     },
     Entry {
+        name: "density-mixed",
+        about: "like density, with a random choice among good cells: another order in every game",
+        build: |seed| Box::new(Density::new().mixed(Mixing::DEFAULT, seed)),
+    },
+    Entry {
         name: "posterior",
         about: "the cell that holds a ship in the most full layouts that fit",
         build: |_| Box::new(Posterior::new()),
     },
 ];
 
-/// The strongest strategy that meets the speed target. The battle helper uses it.
-pub const DEFAULT: &str = "density";
+/// The strategy of the bot and of the battle helper. On uniform layouts it is
+/// about as strong as `density`. `density` shoots in the same order in every
+/// game, and an opponent who remembers that hides where it looks last.
+pub const DEFAULT: &str = "density-mixed";
 
 /// Builds the strategy with this name.
 pub fn by_name(name: &str, seed: u64) -> Option<Box<dyn Shooter>> {

@@ -392,8 +392,8 @@ fn shots_to_sink(bot: &mut Bot, target: &Fleet) -> usize {
 fn the_bot_of_a_game_uses_what_it_remembers_of_the_opponent() {
     use battleship::memory::Memory;
     use battleship::ui::play::learning_bot;
-    // With nothing remembered it plays as the default bot.
-    let mut plain = bot(1);
+    // With nothing remembered it plays as the default bot with the same seed.
+    let mut plain = bot(rand::RngCore::next_u64(&mut StdRng::seed_from_u64(1)));
     let mut fresh = learning_bot(&Memory::new(), true, &mut StdRng::seed_from_u64(1));
     assert_eq!(fresh.next_shot(), plain.next_shot());
     // A person who laid the same fleet in 20 games is found much sooner.
@@ -646,8 +646,19 @@ fn a_hint_uses_only_what_the_person_knows() {
     let human = || Human::OnScreen { board: TargetBoard::new(fleet(9)), fleet: fleet(9), chosen: false };
     let (mut game, _) = Game::new(bot(3), human(), false);
     let text = game.handle("hint").unwrap();
-    // On an empty board the hint is the helper's opening.
-    assert!(text.starts_with("Hint: F5, hit chance 2"), "{text}");
+    // On an empty board the hint is the opening of the default strategy
+    // with the seed of the hints (0 unless it is set).
+    let opening = by_name(DEFAULT, 0).unwrap().next_shot(&battleship::strategy::Knowledge::new());
+    assert!(text.starts_with(&format!("Hint: {opening}, hit chance ")), "{text}");
+    // Another seed gives another search: over a few seeds the openings differ.
+    let openings: std::collections::HashSet<String> = (1..12u64)
+        .map(|seed| {
+            let (mut game, _) = Game::new(bot(3), human(), false);
+            game.set_hint_seed(seed);
+            game.handle("hint").unwrap()
+        })
+        .collect();
+    assert!(openings.len() > 3, "{openings:?}");
     assert_eq!(game.turn(), Turn::HumanShoots);
     assert!(game.bot().incoming().is_empty(), "a hint is not a shot");
     // After a hit the hint is a cell next to it.
