@@ -1,0 +1,105 @@
+//! The learning benchmark: series of games against opponents with habits.
+//!
+//! Each series is played twice from the same seeds, once by a bot that does
+//! not use its memory and once by a bot that does. The opponent's layouts
+//! and random choices are the same in both, so the difference is what the
+//! memory is worth.
+
+use crate::arena::play_solo_traced;
+use crate::learner::{LearnConfig, Learner};
+use crate::memory::Memory;
+use crate::opponent::Opponent;
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+
+/// The result of one arm of one series.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeriesResult {
+    /// Shots the bot needed to sink the opponent's fleet, by game.
+    pub bot_shots: Vec<usize>,
+    /// Shots the opponent needed to sink the bot's fleet, by game.
+    pub opponent_shots: Vec<usize>,
+    /// 1 for a win of the bot, 0 for a loss, by game.
+    pub wins: Vec<f64>,
+}
+
+fn seed(base: u64, series: usize, game: usize, role: u64) -> u64 {
+    // A plain mix; the parts only need to differ.
+    let mut x = base ^ (series as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (game as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ role.wrapping_mul(0x1656_67B1_9E37_79F9);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    x ^ (x >> 32)
+}
+
+/// Decides a full game from the shots each side needs to sink the other
+/// fleet. Returns whether the bot wins, and how many shots the opponent
+/// fired before the game ended: the opponent stops when the bot has won.
+pub fn decide(bot_needs: usize, opponent_needs: usize, bot_first: bool) -> (bool, usize) {
+    let bot_wins = if bot_first { bot_needs <= opponent_needs } else { bot_needs < opponent_needs };
+    let seen = match (bot_wins, bot_first) {
+        (true, true) => bot_needs - 1,
+        (true, false) => bot_needs,
+        (false, _) => opponent_needs,
+    };
+    (bot_wins, seen)
+}
+
+/// Plays one series of `games` games against a new opponent of this kind.
+pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, config: LearnConfig) -> Option<SeriesResult> {
+    let opponent = Opponent::new(kind, seed(base_seed, series, 0, 1))?;
+    let mut learner = Learner::new(Memory::new(), config);
+    let mut result = SeriesResult::default();
+    for game in 0..games {
+        let opponent_fleet = opponent.place(game, &mut StdRng::seed_from_u64(seed(base_seed, series, game, 2)));
+        let bot_fleet = learner.place(&mut StdRng::seed_from_u64(seed(base_seed, series, game, 3)));
+        let mut bot_shooter = learner.shooter(seed(base_seed, series, game, 4));
+        let mut opponent_shooter = opponent.shooter(seed(base_seed, series, game, 5));
+        // The two sides do not react to each other's shots, so each can
+        // shoot to the end on its own. The game is decided by the counts.
+        let (bot, _) = play_solo_traced(bot_shooter.as_mut(), opponent_fleet.clone());
+        let (opp, opp_trace) = play_solo_traced(opponent_shooter.as_mut(), bot_fleet);
+        let (bot_wins, seen) = decide(bot.shots, opp.shots, game % 2 == 0);
+        learner.observe(&opponent_fleet, &opp_trace[..seen]);
+        result.bot_shots.push(bot.shots);
+        result.opponent_shots.push(opp.shots);
+        result.wins.push(f64::from(bot_wins));
+    }
+    Some(result)
+}
+
+/// Both arms of many series, on `threads` threads: `(without, with)` per series.
+pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnConfig, threads: usize) -> Option<Vec<(SeriesResult, SeriesResult)>> {
+    Opponent::new(kind, 0)?;
+    let threads = threads.clamp(1, series.max(1));
+    let mut out: Vec<Option<(SeriesResult, SeriesResult)>> = vec![None; series];
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                scope.spawn(move || {
+                    (t..series)
+                        .step_by(threads)
+                        .map(|s| {
+                            let off = play_series(kind, base_seed, s, games, LearnConfig::OFF).expect("known kind");
+                            let on = play_series(kind, base_seed, s, games, with).expect("known kind");
+                            (s, (off, on))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for handle in handles {
+            for (s, pair) in handle.join().expect("a benchmark thread panicked") {
+                out[s] = Some(pair);
+            }
+        }
+    });
+    Some(out.into_iter().map(|p| p.expect("every series was played")).collect())
+}
+
+/// Mean and standard error over series of a per-series number.
+pub fn mean_se(values: &[f64]) -> (f64, f64) {
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
+    (mean, (var / n).sqrt())
+}

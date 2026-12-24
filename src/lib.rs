@@ -6,6 +6,9 @@
 //! - [`arena`] lets strategies shoot at hidden fleets.
 //! - [`bot`] plays one side of a full game.
 //! - [`memory`] remembers an opponent between games.
+//! - [`learner`] is the bot that uses its memory.
+//! - [`opponent`] holds simulated opponents with habits.
+//! - [`learnbench`] measures what the memory is worth.
 //! - [`bench`] measures strategies on fixed boards.
 //! - [`ui`] is the terminal interface: the battle helper and the game.
 //! - [`cli`] reads the command line and prints.
@@ -15,6 +18,9 @@ pub mod bench;
 pub mod bot;
 pub mod cli;
 pub mod engine;
+pub mod learnbench;
+pub mod learner;
 pub mod memory;
+pub mod opponent;
 pub mod strategy;
 pub mod ui;

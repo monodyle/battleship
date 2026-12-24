@@ -6,10 +6,9 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 ## Open, ranked
 
 1. **Posterior over whole layouts.** Count or sample layouts that agree with every hit, miss, and sunk ship. C. Liam Brown's calculator does this.
-2. **Learning benchmark**: simulated opponents with habits (ships on the edges, favourite layouts, a fixed search order, a change of habits), series of games, the same series with and without the memory.
-3. **Use the memory**: a prior for shooting, and ship placement away from the opponent's early shots. Measure the gain and the guards.
-4. Speed of one move at p95, in each phase of the game.
-5. Ship placement of the bot against a strong shooter.
+2. **Use the memory**: a prior for shooting, and ship placement away from the opponent's early shots. Measure the gain and the guards.
+3. Speed of one move at p95, in each phase of the game.
+4. Ship placement of the bot against a strong shooter.
 - From the review of turn 7: on paper the bot learns a layout only when it wins, so hard layouts are counted too rarely. When the person wins, offer to type the fleet in.
 - From playing against the bot (turn 6): `density` has no random choice, so the bot opens every game with the same shots (F5, E6, ...). A person can learn that order and keep ships off it. The bot needs a random choice among near-equal cells in real games.
 - From playing the helper as a user (turn 5): it shows one cell and no reason. Show the chance of a hit, and the next best cells for when the person wants another shot.
@@ -29,6 +28,7 @@ The four goals: (1) best strategy, proven with numbers; (2) fast answers for a l
 | 5 | build | Battle helper: `battleship assist`. The person enters m, h, or s <ship> and gets the next shot; undo, board, new game, start from a list of shots | 49 tests pass (12 new). A full game through the helper works; the helper prints the think time of each answer, under 0.05 ms with `density`. Played as a user: see the new pain points in the list above. |
 | 6 | build | Full game as a bot: `battleship play`. The bot places its ships, shoots, and answers shots. The person's fleet is random, typed in, or kept on paper (`--paper`) | 62 tests pass (13 new). In a paper game a wrong answer can be taken back with `u`. Two bots play the same game through the bot interface and through the arena, with the same winner. |
 | 7 | build | Opponent memory: counts of where the opponent's ships lay and of the opponent's search order, one text file per opponent; `play --opponent NAME` loads and saves it | 74 tests pass (12 new). The memory is recorded and saved, and not used yet. Only a fleet the person chose is remembered, not one the program drew. |
+| 8 | build | Learning benchmark: `battleship learn`. Eight simulated opponents (no habits, edges, centre, corner, favourites, scanner, density, switcher), series of 50 games, each series played with and without the memory from the same seeds | 81 tests pass (7 new). With the memory recorded and not used, the gain is exactly 0. Without learning, `density` needs 46.14 shots against the edges habit and 41.94 against the centre habit (44.26 with no habit; 400 series). |
 
 ## Sources
 

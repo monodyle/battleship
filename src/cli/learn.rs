@@ -1,0 +1,91 @@
+use super::Args;
+use crate::learnbench::{mean_se, run, SeriesResult};
+use crate::learner::LearnConfig;
+use crate::opponent::KINDS;
+
+pub fn run_command(mut args: Args) -> Result<(), String> {
+    let series: usize = args.take("series", 200)?;
+    let games: usize = args.take("games", 50)?;
+    let set = args.take_text("set")?.unwrap_or_else(|| "A".to_string());
+    let base_seed: u64 = match set.as_str() {
+        "A" | "a" => 0x1EA2_A000,
+        "B" | "b" => 0x1EA2_B000,
+        _ => return Err("--set must be A or B".to_string()),
+    };
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let threads: usize = args.take("threads", cores)?;
+    let names: Vec<String> = match args.take_text("opponents")? {
+        Some(list) => list.split(',').map(|s| s.trim().to_string()).collect(),
+        None => KINDS.iter().map(|k| k.name.to_string()).collect(),
+    };
+    let mut with = LearnConfig::ON;
+    with.keep = args.take("keep", with.keep)?;
+    if args.take_flag("no-layouts")? {
+        with.use_layouts = false;
+    }
+    if args.take_flag("no-shots")? {
+        with.use_shots = false;
+    }
+    args.finish()?;
+    if series < 2 || games < 2 {
+        return Err("--series and --games must be at least 2".to_string());
+    }
+    for name in &names {
+        if !KINDS.iter().any(|k| k.name == name) {
+            let known: Vec<&str> = KINDS.iter().map(|k| k.name).collect();
+            return Err(format!("unknown opponent {name:?}; known: {}", known.join(", ")));
+        }
+    }
+
+    println!("Learning benchmark: {series} series of {games} games per opponent, seed set {set}");
+    println!("Each series is played twice from the same seeds: without and with the memory.");
+    println!("Gain = without - with for shots of the bot (positive: the bot sinks the fleet sooner),");
+    println!("       with - without for shots of the opponent and for the win rate.\n");
+    println!(
+        "{:<11} {:>21} {:>17} | {:>21} {:>17} | {:>19} {:>14}",
+        "opponent", "bot shots: no -> yes", "gain +-se", "opp shots: no -> yes", "gain +-se", "wins: no -> yes", "gain +-se"
+    );
+    let mut rows = Vec::new();
+    for name in &names {
+        let pairs = run(name, base_seed, series, games, with, threads).expect("the name was checked");
+        let row = summary(&pairs, 0, games);
+        println!("{:<11} {}", name, row);
+        rows.push((name.clone(), pairs));
+    }
+    let half = games / 2;
+    println!("\nSecond half of each series only (games {} to {games}), where the memory is fuller:", half + 1);
+    for (name, pairs) in &rows {
+        println!("{:<11} {}", name, summary(pairs, half, games));
+    }
+    Ok(())
+}
+
+fn summary(pairs: &[(SeriesResult, SeriesResult)], from: usize, to: usize) -> String {
+    let mean = |v: &[usize]| v[from..to].iter().sum::<usize>() as f64 / (to - from) as f64;
+    let meanf = |v: &[f64]| v[from..to].iter().sum::<f64>() / (to - from) as f64;
+    let col = |off: Vec<f64>, on: Vec<f64>, sign: f64| {
+        let gains: Vec<f64> = off.iter().zip(&on).map(|(a, b)| sign * (b - a)).collect();
+        // `+ 0.0` turns a negative zero into zero, so that no gain prints as 0.00.
+        let (gain, se) = mean_se(&gains);
+        (mean_se(&off).0, mean_se(&on).0, (gain + 0.0, se))
+    };
+    let (b0, b1, (bg, bse)) = col(
+        pairs.iter().map(|p| mean(&p.0.bot_shots)).collect(),
+        pairs.iter().map(|p| mean(&p.1.bot_shots)).collect(),
+        -1.0,
+    );
+    let (o0, o1, (og, ose)) = col(
+        pairs.iter().map(|p| mean(&p.0.opponent_shots)).collect(),
+        pairs.iter().map(|p| mean(&p.1.opponent_shots)).collect(),
+        1.0,
+    );
+    let (w0, w1, (wg, wse)) = col(
+        pairs.iter().map(|p| 100.0 * meanf(&p.0.wins)).collect(),
+        pairs.iter().map(|p| 100.0 * meanf(&p.1.wins)).collect(),
+        1.0,
+    );
+    format!(
+        "{:>9.2} -> {:>8.2} {:>+8.2} +-{:<6.2} | {:>9.2} -> {:>8.2} {:>+8.2} +-{:<6.2} | {:>7.1}% -> {:>6.1}% {:>+6.1} +-{:<5.1}",
+        b0, b1, bg, bse, o0, o1, og, ose, w0, w1, wg, wse
+    )
+}

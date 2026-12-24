@@ -1,0 +1,55 @@
+//! The learning bot: it keeps a [`Memory`] of one opponent and uses it to
+//! shoot and to place its ships.
+
+use crate::engine::{Cell, Fleet, Outcome};
+use crate::memory::Memory;
+use crate::strategy::{by_name, Shooter, DEFAULT};
+use rand::RngCore;
+
+/// What the bot does with its memory.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LearnConfig {
+    /// Use the remembered layouts of the opponent when shooting.
+    pub use_layouts: bool,
+    /// Use the remembered search of the opponent when placing ships.
+    pub use_shots: bool,
+    /// How much of the old counts is kept when a new game is recorded
+    /// (1 = never forget).
+    pub keep: f64,
+}
+
+impl LearnConfig {
+    /// A bot that records but does not use what it recorded.
+    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, keep: 1.0 };
+    /// The settings the bot plays with.
+    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, keep: 1.0 };
+}
+
+pub struct Learner {
+    pub memory: Memory,
+    pub config: LearnConfig,
+}
+
+impl Learner {
+    pub fn new(memory: Memory, config: LearnConfig) -> Learner {
+        Learner { memory, config }
+    }
+
+    /// The shooter for the next game against this opponent.
+    pub fn shooter(&self, seed: u64) -> Box<dyn Shooter> {
+        by_name(DEFAULT, seed).expect("the default strategy exists")
+    }
+
+    /// The bot's layout for the next game against this opponent.
+    pub fn place(&self, rng: &mut dyn RngCore) -> Fleet {
+        Fleet::random(rng)
+    }
+
+    /// Records a finished game: the layout of the opponent, shown at the
+    /// end, and the shots the opponent fired at the bot.
+    pub fn observe(&mut self, opponent_fleet: &Fleet, opponent_shots: &[(Cell, Outcome)]) {
+        self.memory.fade(self.config.keep);
+        self.memory.record_layout(opponent_fleet);
+        self.memory.record_shots(opponent_shots);
+    }
+}
