@@ -22,7 +22,8 @@ pub struct SeriesResult {
     /// 1 for a win of the bot, 0 for a loss, by game.
     pub wins: Vec<f64>,
     /// The ship cells of the opponent's layout, by game. Both arms of a
-    /// series must meet the same layouts.
+    /// series must meet the same layouts, unless the opponent learns: its
+    /// layouts then depend on how our bot shot before.
     pub opponent_layouts: Vec<u128>,
 }
 
@@ -54,18 +55,34 @@ pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, conf
     let base_seed = kind.bytes().fold(base_seed, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     let opponent = Opponent::new(kind, seed(base_seed, series, 0, 1))?;
     let mut learner = Learner::new(Memory::new(), config);
+    // An opponent that learns is the learning bot on the other side. It
+    // learns in both arms, so the arms differ only in what our bot does.
+    let mut rival = opponent.kind.learns.then(|| Learner::new(Memory::new(), LearnConfig::ON));
     let mut result = SeriesResult::default();
     for game in 0..games {
-        let opponent_fleet = opponent.place(game, &mut StdRng::seed_from_u64(seed(base_seed, series, game, 2)));
+        let mut opponent_rng = StdRng::seed_from_u64(seed(base_seed, series, game, 2));
+        let opponent_fleet = match &rival {
+            Some(rival) => rival.place(&mut opponent_rng),
+            None => opponent.place(game, &mut opponent_rng),
+        };
         let bot_fleet = learner.place(&mut StdRng::seed_from_u64(seed(base_seed, series, game, 3)));
         let mut bot_shooter = learner.shooter(seed(base_seed, series, game, 4));
-        let mut opponent_shooter = opponent.shooter(seed(base_seed, series, game, 5));
+        let mut opponent_shooter = match &rival {
+            Some(rival) => rival.shooter(seed(base_seed, series, game, 5)),
+            None => opponent.shooter(seed(base_seed, series, game, 5)),
+        };
         // The two sides do not react to each other's shots, so each can
         // shoot to the end on its own. The game is decided by the counts.
-        let (bot, _) = play_solo_traced(bot_shooter.as_mut(), opponent_fleet.clone());
-        let (opp, opp_trace) = play_solo_traced(opponent_shooter.as_mut(), bot_fleet);
-        let (bot_wins, seen) = decide(bot.shots, opp.shots, game % 2 == 0);
+        let (bot, bot_trace) = play_solo_traced(bot_shooter.as_mut(), opponent_fleet.clone());
+        let (opp, opp_trace) = play_solo_traced(opponent_shooter.as_mut(), bot_fleet.clone());
+        let bot_first = game % 2 == 0;
+        let (bot_wins, seen) = decide(bot.shots, opp.shots, bot_first);
         learner.observe(&opponent_fleet, &opp_trace[..seen]);
+        if let Some(rival) = &mut rival {
+            // The same rule from the other side: what the rival saw of our shots.
+            let (_, rival_saw) = decide(opp.shots, bot.shots, !bot_first);
+            rival.observe(&bot_fleet, &bot_trace[..rival_saw]);
+        }
         result.bot_shots.push(bot.shots);
         result.opponent_shots.push(opp.shots);
         result.wins.push(f64::from(bot_wins));

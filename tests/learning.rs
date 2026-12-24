@@ -207,3 +207,50 @@ fn the_benchmark_does_not_depend_on_the_thread_count() {
     let (mean, se) = mean_se(&[1.0, 2.0, 3.0]);
     assert!((mean - 2.0).abs() < 1e-12 && (se - (1.0f64 / 3.0).sqrt()).abs() < 1e-12);
 }
+
+#[test]
+fn the_loose_searcher_keeps_to_its_order_only_roughly() {
+    let opponent = Opponent::new("loose", 3).unwrap();
+    let plan = opponent.search_plan();
+    let place = |cell: Cell| plan.iter().position(|c| *c == cell).unwrap() as f64;
+    let mut orders = Vec::new();
+    for seed in 0..50 {
+        // All misses: the shots are the search order of this game.
+        let mut shooter = opponent.shooter(seed);
+        let mut knowledge = Knowledge::new();
+        let mut order = Vec::new();
+        for _ in 0..40 {
+            let cell = shooter.next_shot(&knowledge);
+            knowledge.record(cell, battleship::engine::Outcome::Miss).unwrap();
+            order.push(cell);
+        }
+        // No cell is more than 30 places from its place in the plan.
+        for (i, cell) in order.iter().enumerate() {
+            assert!((place(*cell) - i as f64).abs() <= 30.0, "{cell} at {i}, planned at {}", place(*cell));
+        }
+        orders.push(order);
+    }
+    // The order is not the same in every game.
+    assert!(orders.iter().any(|o| o != &orders[0]));
+}
+
+#[test]
+fn an_opponent_that_learns_beats_a_bot_that_does_not() {
+    // The learning opponent is the bot's own learner on the other side. A
+    // bot that ignores its memory loses most games against it, and a bot
+    // that learns too plays about level.
+    let (mut off_wins, mut on_wins, mut games) = (0.0, 0.0, 0.0);
+    for series in 0..12 {
+        let off = play_series("learner", 5, series, 40, LearnConfig::OFF).unwrap();
+        let on = play_series("learner", 5, series, 40, LearnConfig::ON).unwrap();
+        off_wins += off.wins[20..].iter().sum::<f64>();
+        on_wins += on.wins[20..].iter().sum::<f64>();
+        games += 20.0;
+        // The opponent's layouts are legal fleets of 17 cells.
+        assert!(off.opponent_layouts.iter().all(|m| m.count_ones() == 17));
+    }
+    assert!(off_wins / games < 0.42, "{}", off_wins / games);
+    assert!(on_wins / games > off_wins / games + 0.10, "{} against {}", on_wins / games, off_wins / games);
+    // The same series again gives the same games.
+    assert_eq!(play_series("learner", 5, 0, 10, LearnConfig::ON), play_series("learner", 5, 0, 10, LearnConfig::ON));
+}

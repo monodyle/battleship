@@ -118,6 +118,8 @@ Turn 000 is the baseline of the untouched project.
 - Turn 004: `density` loses those shots at the end of a game, not in its opening: it always leaves the same kind of cells for last. That is a weakness of the default shooter against any player who learns it.
 - Turn 004: the price is a more predictable bot. Its most used cell holds a ship in up to 41% of its layouts against these opponents, against 21% for uniform layouts. In a side measurement, a shooter that has learned 50 of these layouts removes the whole gain and leaves the bot 0.3 to 0.9 shots worse than with uniform layouts. The benchmark has no opponent that learns layouts, so this guard is not covered yet.
 
+- Turn 14 of the project (build, no research turn): against `learner`, the learning bot on the other side, a bot without memory wins 32% of the games and needs 49.9 shots (44.3 against uniform layouts). The learner hides its fleet where `density` looks last. With memory on both sides the win rate is 50%. Against `loose`, a searcher that keeps its order only roughly, the placement gains +6.05 shots, as against the exact `scanner`.
+
 ## Final report (required deliverable)
 
 On completion: self-contained HTML at `docs/research/battleship/report/index.html`, committed and browser-verified.

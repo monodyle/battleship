@@ -33,6 +33,9 @@ pub enum ShootHabit {
     /// Searches the cells in the same personal order in every game, then
     /// around each hit.
     FixedOrder,
+    /// Has a personal search order and keeps to it loosely: in each game
+    /// every cell moves up to 15 places forward or back.
+    LooseOrder,
     /// The `density` strategy. It has no random choice, so its search order
     /// is the same in every game until the first hit.
     Density,
@@ -47,20 +50,29 @@ pub struct Kind {
     /// The placing habit after the switch, for an opponent who changes habits.
     pub place_later: Option<PlaceHabit>,
     pub shoot: ShootHabit,
+    /// True for an opponent that is the learning bot itself: it remembers
+    /// the bot's layouts and shots, and places and shoots by them. The
+    /// benchmark then ignores `place` and `shoot`.
+    pub learns: bool,
 }
 
 /// The game of a series at which a habit changer switches (counted from 0).
 pub const SWITCH_AT: usize = 25;
 
+/// How many places a cell can move in the order of the `loose` opponent.
+pub const LOOSE: f64 = 15.0;
+
 pub const KINDS: &[Kind] = &[
-    Kind { name: "none", about: "no habits: uniform layouts, a new random search in every game", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "edges", about: "tends to put ships on the border (the best of 6 random layouts)", place: PlaceHabit::Edges, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "centre", about: "tends to put ships near the middle (the best of 6 random layouts)", place: PlaceHabit::Centre, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "corner", about: "tends to put ships in one quarter of the board (the best of 6)", place: PlaceHabit::Corner, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "favourites", about: "always one of three favourite layouts", place: PlaceHabit::Favourites, place_later: None, shoot: ShootHabit::Random },
-    Kind { name: "scanner", about: "uniform layouts, the same search order in every game", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::FixedOrder },
-    Kind { name: "density", about: "uniform layouts, shoots with the density strategy", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Density },
-    Kind { name: "switcher", about: "tends to the border for 25 games, then to the middle", place: PlaceHabit::Edges, place_later: Some(PlaceHabit::Centre), shoot: ShootHabit::Random },
+    Kind { name: "none", about: "no habits: uniform layouts, a new random search in every game", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Random, learns: false },
+    Kind { name: "edges", about: "tends to put ships on the border (the best of 6 random layouts)", place: PlaceHabit::Edges, place_later: None, shoot: ShootHabit::Random, learns: false },
+    Kind { name: "centre", about: "tends to put ships near the middle (the best of 6 random layouts)", place: PlaceHabit::Centre, place_later: None, shoot: ShootHabit::Random, learns: false },
+    Kind { name: "corner", about: "tends to put ships in one quarter of the board (the best of 6)", place: PlaceHabit::Corner, place_later: None, shoot: ShootHabit::Random, learns: false },
+    Kind { name: "favourites", about: "always one of three favourite layouts", place: PlaceHabit::Favourites, place_later: None, shoot: ShootHabit::Random, learns: false },
+    Kind { name: "scanner", about: "uniform layouts, the same search order in every game", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::FixedOrder, learns: false },
+    Kind { name: "density", about: "uniform layouts, shoots with the density strategy", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Density, learns: false },
+    Kind { name: "switcher", about: "tends to the border for 25 games, then to the middle", place: PlaceHabit::Edges, place_later: Some(PlaceHabit::Centre), shoot: ShootHabit::Random, learns: false },
+    Kind { name: "loose", about: "uniform layouts, a personal search order kept loosely (each cell up to 15 places off)", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::LooseOrder, learns: false },
+    Kind { name: "learner", about: "the learning bot itself: it remembers the bot's layouts and shots and uses them", place: PlaceHabit::Uniform, place_later: None, shoot: ShootHabit::Density, learns: true },
 ];
 
 /// One opponent: a kind and a personality. The personality fixes the
@@ -135,6 +147,17 @@ impl Opponent {
             }
             ShootHabit::Density => by_name("density", seed).expect("a known strategy"),
             ShootHabit::FixedOrder => Box::new(Searcher { order: self.order.clone() }),
+            ShootHabit::LooseOrder => {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut places: Vec<(f64, Cell)> = self
+                    .order
+                    .iter()
+                    .enumerate()
+                    .map(|(place, cell)| (place as f64 + rng.gen_range(-LOOSE..=LOOSE), *cell))
+                    .collect();
+                places.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("a place is a number"));
+                Box::new(Searcher { order: places.into_iter().map(|(_, cell)| cell).collect() })
+            }
         }
     }
 }
