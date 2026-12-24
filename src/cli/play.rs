@@ -20,6 +20,7 @@ pub fn run(mut args: Args) -> Result<(), String> {
     let paper = args.take_flag("paper")?;
     let place = args.take_flag("place")?;
     let bot_first = args.take_flag("bot-first")?;
+    let no_boards = args.take_flag("no-boards")?;
     let opponent = args.take_text("opponent")?;
     let memory_dir = args.take_text("memory-dir")?.unwrap_or_else(|| "battleship-memory".to_string());
     args.finish()?;
@@ -93,6 +94,7 @@ pub fn run(mut args: Args) -> Result<(), String> {
     };
     let (mut game, opening) = Game::new(bot, human, bot_first);
     game.set_hint_seed(rng.next_u64());
+    game.set_show_boards(!no_boards);
     let stdin = std::io::stdin();
     let game = run_loop(game, &opening, stdin.lock(), std::io::stdout()).map_err(|e| e.to_string())?;
     if let Some(path) = &memory_file {

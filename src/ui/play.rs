@@ -16,7 +16,8 @@ pub const HELP: &str = "\
 Enter a cell to shoot, like E5.
 When the bot shoots and your fleet is on paper, answer m (miss), h (hit),
 or s <ship> (sunk: carrier, battleship, cruiser, submarine, destroyer).
-Other commands:  b  show the boards    ?  this help    q  quit
+Both boards are shown after each exchange of shots (not with --no-boards).
+Other commands:  b  show the boards with the list of ships    ?  this help    q  quit
                  hint  the cell the battle helper would shoot, with its hit chance
                  u  take back your last answer to a shot of the bot (fleet on paper)
 ";
@@ -63,13 +64,15 @@ pub struct Game {
     /// The seed of the hints in this game. It has nothing to do with the
     /// bot's fleet.
     hint_seed: u64,
+    /// Show both boards after each exchange of shots.
+    show_boards: bool,
 }
 
 impl Game {
     /// Starts a game. The text shows the boards and, if the bot moves
     /// first, its first shot.
     pub fn new(bot: Bot, human: Human, bot_first: bool) -> (Game, String) {
-        let mut game = Game { bot, human, turn: Turn::HumanShoots, bot_owes_a_shot: false, hint_seed: 0 };
+        let mut game = Game { bot, human, turn: Turn::HumanShoots, bot_owes_a_shot: false, hint_seed: 0, show_boards: false };
         let mut text = game.boards();
         if bot_first {
             game.bot_shoots(&mut text);
@@ -81,6 +84,11 @@ impl Game {
     /// each game.
     pub fn set_hint_seed(&mut self, seed: u64) {
         self.hint_seed = seed;
+    }
+
+    /// With `true`, both boards follow each exchange of shots, side by side.
+    pub fn set_show_boards(&mut self, show: bool) {
+        self.show_boards = show;
     }
 
     pub fn turn(&self) -> Turn {
@@ -104,9 +112,14 @@ impl Game {
             "hint" => return Some(self.hint()),
             _ => {}
         }
+        let shots_before = self.bot.incoming().len() + self.bot.knowledge().history().len();
         match self.turn {
             Turn::Over { .. } => text.push_str("The game is over. q quits.\n"),
             Turn::HumanShoots => match Cell::parse(&line) {
+                None if looks_like_a_cell(&line) => text.push_str(&format!(
+                    "! {} is not on the board. The columns are A to J, the rows 1 to 10.\n",
+                    line.to_ascii_uppercase()
+                )),
                 None => text.push_str("! Enter a cell to shoot, like E5. ? shows all commands.\n"),
                 Some(cell) => match self.bot.answer(cell) {
                     Err(error) => text.push_str(&format!("! {cell}: {error}.\n")),
@@ -132,6 +145,12 @@ impl Game {
                 Err(message) => text.push_str(&format!("! {message}\n")),
                 Ok(outcome) => self.bot_hears(cell, outcome, &mut text),
             },
+        }
+        // An exchange is complete when a shot was taken and the bot does
+        // not wait for an answer.
+        let shots = self.bot.incoming().len() + self.bot.knowledge().history().len();
+        if self.show_boards && shots != shots_before && !matches!(self.turn, Turn::BotWaits(_)) {
+            text.push_str(&self.boards_side_by_side());
         }
         Some(text)
     }
@@ -289,24 +308,66 @@ impl Game {
         }
     }
 
-    /// Both boards as text.
-    pub fn boards(&self) -> String {
-        let mut text = String::from("Your shots at my fleet:\n");
+    /// What the person knows of the bot's fleet.
+    fn persons_knowledge(&self) -> crate::strategy::Knowledge {
         let mut mine = crate::strategy::Knowledge::new();
         for &(cell, outcome) in self.bot.incoming() {
             mine.record(cell, outcome).expect("the answers of the bot fit");
         }
+        mine
+    }
+
+    /// The board the bot shoots at: with the ships when they are on screen.
+    fn persons_board(&self) -> String {
+        match &self.human {
+            Human::OnScreen { fleet, board, .. } => fleet_board(fleet, board.history()),
+            Human::OnPaper => target_board(self.bot.knowledge(), None),
+        }
+    }
+
+    /// Both boards next to each other, with one line per fleet on the ships
+    /// that are sunk. Short enough to follow every exchange of shots.
+    pub fn boards_side_by_side(&self) -> String {
+        const GAP: &str = "      ";
+        let mine = self.persons_knowledge();
+        let (left, right) = (target_board(&mine, None), self.persons_board());
+        let mut text = format!("\nYour shots at my fleet:{GAP}My shots at your fleet:\n");
+        for (a, b) in left.lines().zip(right.lines()) {
+            text.push_str(&format!("{a}{GAP}{b}\n"));
+        }
+        let sunk = |k: &crate::strategy::Knowledge| {
+            let names: Vec<&str> = FLEET.iter().filter(|kind| k.is_sunk(**kind)).map(|kind| kind.name()).collect();
+            if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(", ")
+            }
+        };
+        text.push_str(&format!("You sank: {}. I sank: {}.\n", sunk(&mine), sunk(self.bot.knowledge())));
+        text
+    }
+
+    /// Both boards as text.
+    pub fn boards(&self) -> String {
+        let mut text = String::from("Your shots at my fleet:\n");
+        let mine = self.persons_knowledge();
         text.push_str(&target_board(&mine, None));
         text.push_str(&fleet_status(&mine));
         text.push_str("\n\nMy shots at your fleet:\n");
-        match &self.human {
-            Human::OnScreen { fleet, board, .. } => text.push_str(&fleet_board(fleet, board.history())),
-            Human::OnPaper => text.push_str(&target_board(self.bot.knowledge(), None)),
-        }
+        text.push_str(&self.persons_board());
         text.push_str(&fleet_status(self.bot.knowledge()));
         text.push_str("\n. open   o miss   X hit   # sunk ship   letters: your ships\n");
         text
     }
+}
+
+/// True for input like `Z9` or `A11`: one letter and a number, so the
+/// person meant a cell.
+fn looks_like_a_cell(line: &str) -> bool {
+    let mut chars = line.chars();
+    let letter = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    let digits = chars.as_str();
+    letter && !digits.is_empty() && digits.len() <= 3 && digits.chars().all(|c| c.is_ascii_digit())
 }
 
 /// A fleet with the shots at it: ship cells as letters, `X` where hit, `o` for misses.

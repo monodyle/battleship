@@ -376,3 +376,31 @@ fn a_new_game_can_start_with_a_new_shooter() {
     }
     assert!(openings.len() > 3, "{openings:?}");
 }
+
+#[test]
+fn the_helper_names_the_answers_that_may_be_wrong() {
+    // A hit at A1 with misses at B1 and A2: no ship can lie on A1. Any one
+    // of the three answers may be the slip; the far misses cannot be.
+    let mut s = session();
+    for line in ["J10 m", "A1 h", "H7 m", "B1 m"] {
+        s.handle(line);
+    }
+    assert!(s.suspects().is_empty(), "the answers still fit");
+    s.handle("A2 m");
+    let names: Vec<String> = s.suspects().iter().map(|c| c.to_string()).collect();
+    assert_eq!(names, ["A1", "B1", "A2"]);
+
+    let mut out = Vec::new();
+    let mut s = session();
+    run_loop(&mut s, "J10 m\nA1 h\nH7 m\nB1 m\nA2 m\nq\n".as_bytes(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("the board fits again without one of these answers: A1, B1, A2"), "{text}");
+
+    // Two slips: no single answer repairs the board, so none is named.
+    let mut s = session();
+    for line in ["A1 h", "B1 m", "A2 m", "J10 h", "I10 m", "J9 m"] {
+        s.handle(line);
+    }
+    assert!(!s.answers_fit());
+    assert!(s.suspects().is_empty());
+}

@@ -27,6 +27,7 @@ Commands:
             --place (lay your ships out on the screen, one after another)
             --paper (keep your fleet on paper and answer the bot's shots yourself)
             --bot-first  --strategy NAME  --seed N
+            --no-boards (do not show the boards after each exchange of shots; b shows them)
             --opponent NAME (remember this opponent: layouts and shots are
                     saved after each finished game, and the bot uses them
                     in the next game against the same name)

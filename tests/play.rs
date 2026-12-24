@@ -714,3 +714,62 @@ fn a_hint_is_never_a_cell_that_no_fleet_can_use() {
     let cell = Cell::parse(text.trim_start_matches("Hint: ").split(',').next().unwrap()).unwrap();
     assert!(cell.row() == 0 && (1..5).contains(&cell.col()), "{text}");
 }
+
+#[test]
+fn a_cell_off_the_board_gets_its_own_message() {
+    let human_fleet = fleet(99);
+    let human = Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet, chosen: true };
+    let (mut game, _) = Game::new(bot(3), human, false);
+    for typo in ["Z9", "K1", "A0", "A11", "j12", "E55"] {
+        let text = game.handle(typo).unwrap();
+        assert!(text.contains(&format!("{} is not on the board", typo.to_uppercase())), "{typo}: {text}");
+        assert!(text.contains("A to J") && text.contains("1 to 10"), "{text}");
+    }
+    // Anything else keeps the general message.
+    for other in ["hello", "5E", "", "E 5 5"] {
+        let text = game.handle(other).unwrap();
+        assert!(!text.contains("not on the board") && text.contains("Enter a cell to shoot"), "{other}: {text}");
+    }
+    assert_eq!(game.turn(), Turn::HumanShoots);
+    assert!(game.bot().incoming().is_empty());
+}
+
+#[test]
+fn the_boards_follow_each_exchange_when_asked() {
+    let human_fleet = fleet(99);
+    let on_screen = || Human::OnScreen { board: TargetBoard::new(human_fleet.clone()), fleet: human_fleet.clone(), chosen: true };
+    let miss = Cell::all().find(|c| fleet(3).occupied() & c.bit() == 0).unwrap().to_string();
+    // Not asked: the answer is short, as before.
+    let (mut game, _) = Game::new(bot(3), on_screen(), false);
+    let text = game.handle(&miss).unwrap();
+    assert!(!text.contains("my fleet"), "{text}");
+    // Asked: both boards follow, side by side, so that they fit on a screen.
+    let (mut game, _) = Game::new(bot(3), on_screen(), false);
+    game.set_show_boards(true);
+    let text = game.handle(&miss).unwrap();
+    let head = text.lines().find(|l| l.contains("Your shots at my fleet")).expect(&text);
+    assert!(head.contains("My shots at your fleet"), "the boards are not side by side: {text}");
+    assert!(text.lines().count() <= 18, "{} lines", text.lines().count());
+    // Each row shows the two boards: the person's miss and the bot's shot.
+    let rows: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit())).collect();
+    assert_eq!(rows.len(), 10, "{text}");
+    assert_eq!(rows.iter().map(|r| r.matches('o').count() + r.matches('X').count()).sum::<usize>(), 2, "{text}");
+    assert!(rows.iter().all(|r| r.chars().count() == rows[0].chars().count()));
+    // Input that changes nothing shows no boards.
+    for line in [miss.as_str(), "Z9", "hello", "hint"] {
+        assert!(!game.handle(line).unwrap().contains("my fleet"), "{line}");
+    }
+
+    // On paper the exchange ends with the person's answer.
+    let (mut game, _) = Game::new(bot(5), Human::OnPaper, false);
+    game.set_show_boards(true);
+    let miss = Cell::all().find(|c| fleet(5).occupied() & c.bit() == 0).unwrap().to_string();
+    let text = game.handle(&miss).unwrap();
+    assert!(matches!(game.turn(), Turn::BotWaits(_)));
+    assert!(!text.contains("my fleet"), "the bot still waits: {text}");
+    let text = game.handle("m").unwrap();
+    assert!(text.contains("Your shots at my fleet") && text.contains("My shots at your fleet"), "{text}");
+    // No letters of ships on a paper board.
+    let rows: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit())).collect();
+    assert!(rows.iter().all(|r| !r.contains(|c: char| "CBRSD".contains(c))), "{text}");
+}

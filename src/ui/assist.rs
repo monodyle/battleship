@@ -111,6 +111,23 @@ impl Session {
         }
     }
 
+    /// When no fleet fits the answers: the shots whose answer, taken away,
+    /// lets some fleet fit again. One of them is likely the slip. Empty
+    /// when the answers fit, or when more than one answer must be wrong.
+    pub fn suspects(&self) -> Vec<Cell> {
+        if self.answers_fit() {
+            return Vec::new();
+        }
+        let history = self.knowledge.history();
+        (0..history.len())
+            .filter(|&skip| {
+                let rest: Vec<_> = history.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, e)| *e).collect();
+                Knowledge::from_history(&rest).is_ok_and(|k| some_layout_fits(&k))
+            })
+            .map(|i| history[i].0)
+            .collect()
+    }
+
     /// The chance of a hit at an open cell, from 0 to 1. `None` when no
     /// fleet fits the answers or the game is over.
     pub fn hit_chance(&self, cell: Cell) -> Option<f64> {
@@ -344,6 +361,10 @@ fn prompt(session: &Session, output: &mut impl Write) -> std::io::Result<()> {
         }
         None => {
             writeln!(output, "! No fleet fits these answers, so one of them must be wrong.")?;
+            let suspects: Vec<String> = session.suspects().iter().map(|c| c.to_string()).collect();
+            if !suspects.is_empty() {
+                writeln!(output, "! I checked: the board fits again without one of these answers: {}.", suspects.join(", "))?;
+            }
             writeln!(output, "! b shows the board. u takes back the last answer; repeat it to go further back.")?;
             writeln!(output, "Next shot, as a guess: {cell}   (found in {think:.1} ms)")?;
         }
