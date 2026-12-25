@@ -184,11 +184,11 @@ Part used: "Turn process", the brief template, guard metric, "Verdict rules", tr
 
 In the way:
 
-1. **The guard was mine, and it was too coarse.** I wrote "games 26 to 50 not lower by more than 2 standard errors". The loss sits in games 26 to 30 and is earned back by game 50, so the block passed (z = -1.8 on set B). The skill asks for one guard metric with a limit; it does not say that a guard on a course over time needs its worst part. Cost: one sub-agent turn of about 55 minutes that I could have saved with a better guard, or at least ruled on without an override.
+1. **The guard was mine, and it was too coarse.** I wrote "games 26 to 50 not lower by more than 2 standard errors". The loss sits in games 26 to 30. On set A it is earned back by game 50; on set B it is not, and the block still passed (z = -1.8). The skill asks for one guard metric with a limit; it does not say that a guard on a course over time needs its worst part. Cost: one sub-agent turn of about 55 minutes that I could have saved with a better guard, or at least ruled on without an override.
 2. **"Guard passed" at z = -1.8 against a limit of -2 is a pass by the rule.** The skill has a noise band for the primary metric (inside the band = tie = discard) and no band for a guard. A guard that passes inside its own noise is not evidence that nothing broke. Wanted: "a guard that passes by less than one standard error of its limit is reported as open, and the orchestrator rules".
 3. **The override has no place in the record format.** The Achievements log has one verdict column. I wrote "DISCARD (orchestrator overruled a keep by the letter)".
 
 Worked well:
 
-- "Say which part of the hypothesis did not hold" (added to the brief after turn 18). The sub-agent's first line names the failed part, and its "Before you merge" list gave me the three numbers for the ruling.
+- "Say which part of the hypothesis did not hold" (added to the brief after turn 18). The sub-agent's reply names the failed part in its first paragraph, and the "Before you merge" list of that reply (in the log, not in the checkpoint; the checkpoint has the same points under "Result") gave me the numbers for the ruling.
 - The block table from turn 007 (`--blocks 5`). Without it the loss would not be visible at all.

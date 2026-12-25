@@ -6,7 +6,7 @@
 - Base commit: `49196bbd91e02d46949c2ab594eed2ce13c28d07`
 - Worktree: `/home/user/worktrees/turn-008`
 - Result: **keep**. Mean gain against `edges`, `centre`, `corner`: +1.257 -> +1.392 (set A, z +5.0), +1.225 -> +1.336 (set B, z +4.4). All guards pass.
-- **Part of the hypothesis failed.** "Loses nothing against a change of habit" is wrong for the first 5 games after the change: -0.56 -> -1.19 against `switcher` (set A, z -4.3). Games 41 to 50 earn it back.
+- **Part of the hypothesis failed.** "Loses nothing against a change of habit" is wrong for the first 5 games after the change: -0.56 -> -1.19 against `switcher` (set A, z -4.3). Games 41 to 50 earn it back on set A (not on set B, see the Orchestrator review).
 - **One guard passed narrowly.** `switcher`, games 26 to 50, set B: -0.109 +-0.060, z -1.8 (limit -2). Set A: +0.078 +-0.065.
 
 ## What I did
@@ -267,10 +267,14 @@ Ruling: **DISCARD**. The patch is recorded and not applied. The sub-agent propos
 Why:
 
 - The user's guard for the learning is: it must not make the bot weaker against an opponent who changes habits. This change gains about 0.12 shots per game against steady habits and pays for it right after a change: in the first 5 games after the switch the bot goes from 0.56 to 1.19 shots worse than a bot without memory (set A, z = -4.3). That is the spot where turn 007 already failed half of its hypothesis. A bot that is more than one shot worse than a stranger for five games is what the guard is there to stop.
-- The guard I wrote into the brief looks at games 26 to 50 as one block, where the later games earn the loss back. On set B it passes at z = -1.8 against a limit of -2 (-0.109 +-0.060). The two sets disagree in sign (+0.078 on set A). So the guard passed narrowly and was too coarse for the question.
+- The guard I wrote into the brief looks at games 26 to 50 as one block. On set A the later games earn the loss back by game 50. On set B they do not: the fresh reviewer ran `--keep 1` there and got -1.22 +-0.19 for games 26 to 30 (kept bot: -0.45, so about 0.77 worse), and the four blocks from game 31 to 50 give back only about -0.02, +0.07, +0.17 and +0.01. On set B it passes at z = -1.8 against a limit of -2 (-0.109 +-0.060). The two sets disagree in sign (+0.078 on set A). So the guard passed narrowly and was too coarse for the question.
 - The hypothesis had two parts. "Gains more against steady habits" held (`edges` +0.18 / +0.16, `centre` +0.17 / +0.13; `corner` +0.05 / +0.04 is inside the noise). "Loses nothing after a change" did not.
 - Only one kind of change is in the benchmark, and one change per series. An opponent who changes more often would pay the cost more often. Not measured.
 
 Not checked by me: I did not re-run the sub-agent's numbers, because a discard changes nothing on the branch. They are the sub-agent's own, from the commands in this file.
 
-What stays: the finding, and the option. `--keep 1` can already be tried from the command line of `learn`. The change in `tests/play.rs` that the sub-agent asked me to rule on goes with the patch and is not applied.
+What kind of ruling this is: "weaker" is measured against a bot without memory. The kept bot is also worse than that in games 26 to 30 (-0.56 / -0.45), and turn 007 was kept on its 25-game mean. Against the kept bot, the candidate shows no loss over games 26 to 50 when the two sets are pooled (about -0.015 +-0.044), and it still gains +1.02 / +0.87 over a bot without memory there. So this is not a plain guard failure. It is a judgement made after seeing the data: a loss that doubles in the 5 games after a change outweighs +0.12 shots against steady habits. The guard for the next learning turn now has a limit for the first block after a change (see the charter).
+
+What stays: the finding, and a rough way to try it. `learn --keep 1` is close to the discarded setting for bot shots in series of up to about 100 games; it also stops the fading of the opponent's shots and has no fade for layouts older than 100 games. The exact setting is in `turn-008.patch`. The change in `tests/play.rs` that the sub-agent asked me to rule on goes with the patch and is not applied.
+
+Fresh review (after the ruling): the discard is defensible; the reviewer re-ran the main numbers on both sets and they match. Its corrections are in the text above.

@@ -1,5 +1,13 @@
 # Research charter: battleship - the strongest fast shooting strategy
 
+**Status: COMPLETE** (2026-12-25, after 20 project turns, the budget).
+
+- Hypotheses: 8 (research turns 001 to 008). Kept 6, discarded 2 (002 `posterior`, 008 no fading).
+- Strength, 10,000 games, set A / set B: baseline `hunt-parity` 61.06 / 61.16 shots. Best measured: `playout` 43.72 / 43.92 (p95 per move 49 to 60 ms). Default of the bot: `density-mixed` 44.27 / 44.48 (p95 under 0.01 ms).
+- Learning, gain over 50 games, set B: `edges` +0.48, `centre` +2.01, `corner` +1.18, `favourites` +22.76, `switcher` +0.61 (games 26 to 50: +0.98), `none` -0.03 shots for the bot; `scanner` +6.19, `loose` +6.00, `density` +5.64 shots for the opponent.
+- Open: the first 5 games after a change of habit (about 0.5 shots worse than a bot without memory); see `../ROADMAP.md`.
+- Final report: `report/index.html`.
+
 This file is the master record of the research loop.
 Only the orchestrator (main agent) edits this file.
 Sub-agents never edit it.
@@ -44,6 +52,7 @@ The user asked for a run without questions, so the orchestrator filled every fie
 - Keep rule: the mean gain over the opponents with the habit in question is above 0 by more than 3 standard errors on set A and more than 2 on set B, and no single one is below 0 by more than 2 standard errors.
 - Guards: against opponents without the habit (`none` first of all) the gain is not below -0.10 shots (or -0.5 points of win rate for placement); against `switcher` the gain over the whole series is not below -0.10 shots; tests pass; no illegal shots; p95 per move under 100 ms; the plain `bench` numbers do not move.
 - Baseline (turn 8 of the project, 400 series, set A), shots of the bot without memory: `none` 44.37, `edges` 46.14, `centre` 42.50, `corner` 44.65, `favourites` 44.39, `scanner` 44.34, `density` 44.26, `switcher` 44.27. The searchers need about 55 shots against the bot; the bot wins about 81% of the games against them and 50% against `density`.
+- Guard added after turn 008, for any later learning turn: against `switcher`, the gain in the first block of 5 games after the change (games 26 to 30) is not lower than before by more than 2 standard errors, on both sets. A mean over games 26 to 50 alone is too coarse.
 - The benchmark is deterministic. The standard error is taken over series.
 - Default shooter from turn 005: `density-mixed`. `density` stays in the list as the fixed reference.
 - Current kept state (turn 003): the bot weighs the places of each ship by a map fitted to the remembered layouts (`src/habits.rs`, weighted `density`), and old games fade (`keep` 0.98). Turn 004: when the remembered search of the opponent has a pattern beyond chance, the bot keeps the one of 20 random layouts that this search finds last (`src/hiding.rs`).
@@ -131,7 +140,7 @@ Turn 000 is the baseline of the untouched project.
 - Turn 007: a test for a change of habit over the last 100 layouts (two habits against one, on 5 broad waves of the map) lets the bot learn a reversed habit from about 6 games after the switch. Gain against `switcher` in games 26 to 50: -0.15 -> +0.94 (set A), -0.12 -> +0.98 (set B). Steady habits: no loss detected over 50 games (`edges` -0.003 +-0.008 on set A, -0.009 +-0.010 on set B). In series of 150 games the reviewer measured -0.05 +-0.03 (games 51 to 75), -0.03 +-0.02 (101 to 125) and -0.03 +-0.02 (126 to 150) for `edges`, so a loss of a few hundredths in long series is not excluded. `none`: -0.01 / -0.03.
 - Turn 007: the first 5 games after a switch cannot be saved this way (-0.61 -> -0.45 on set B). Reacting sooner (first belief 10% in place of 5%, or a doubt stage) costs steady `edges` more than it gives.
 - Turn 007: a test that fits all 24 numbers of the map did not see a full reversal for about 20 games; every fitted number costs evidence. Counting old layouts a little less at every doubt costs steady habits; a clear decision does not.
-- Turn 008: without fading for the last 100 layouts the bot gains 0.11 to 0.13 shots more against steady habits (`edges` +0.18 / +0.16, `centre` +0.17 / +0.13, `corner` inside the noise), and is 0.6 shots worse in the first 5 games after a change of habit (-0.56 -> -1.19 on set A). Fading still protects the games right after a change; the change test alone does not. Discarded for the user's guard.
+- Turn 008: without fading for the last 100 layouts the bot gains 0.11 to 0.13 shots more against steady habits (`edges` +0.18 / +0.16, `centre` +0.17 / +0.13, `corner` inside the noise), and is 0.6 shots worse in the first 5 games after a change of habit (-0.56 -> -1.19 on set A). Fading still protects the games right after a change, for the switch from the edges to the middle (the only one measured in shots); the change test alone does not. On set B the reviewer measured -1.22 +-0.19 for games 26 to 30 without fading, against -0.45 with it. Discarded for the user's guard.
 - Turn 008: a guard over a block of 25 games hid a loss in its first 5 games. A guard on a course needs the worst block, not only the mean.
 
 ## Final report (required deliverable)

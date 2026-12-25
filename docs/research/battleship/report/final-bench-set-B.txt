@@ -1,0 +1,9 @@
+Benchmark: 10000 games, seed set B, 4 threads
+Every strategy shoots at the same 10000 hidden fleets.
+
+random: 0.3 s
+hunt: 0.2 s
+hunt-parity: 0.1 s
+density: 0.5 s
+density-mixed: 0.6 s
+posterior: 52.7 s
