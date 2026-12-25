@@ -131,6 +131,8 @@ Turn 000 is the baseline of the untouched project.
 - Turn 007: a test for a change of habit over the last 100 layouts (two habits against one, on 5 broad waves of the map) lets the bot learn a reversed habit from about 6 games after the switch. Gain against `switcher` in games 26 to 50: -0.15 -> +0.94 (set A), -0.12 -> +0.98 (set B). Steady habits: no loss detected over 50 games (`edges` -0.003 +-0.008 on set A, -0.009 +-0.010 on set B). In series of 150 games the reviewer measured -0.05 +-0.03 (games 51 to 75), -0.03 +-0.02 (101 to 125) and -0.03 +-0.02 (126 to 150) for `edges`, so a loss of a few hundredths in long series is not excluded. `none`: -0.01 / -0.03.
 - Turn 007: the first 5 games after a switch cannot be saved this way (-0.61 -> -0.45 on set B). Reacting sooner (first belief 10% in place of 5%, or a doubt stage) costs steady `edges` more than it gives.
 - Turn 007: a test that fits all 24 numbers of the map did not see a full reversal for about 20 games; every fitted number costs evidence. Counting old layouts a little less at every doubt costs steady habits; a clear decision does not.
+- Turn 008: without fading for the last 100 layouts the bot gains 0.11 to 0.13 shots more against steady habits (`edges` +0.18 / +0.16, `centre` +0.17 / +0.13, `corner` inside the noise), and is 0.6 shots worse in the first 5 games after a change of habit (-0.56 -> -1.19 on set A). Fading still protects the games right after a change; the change test alone does not. Discarded for the user's guard.
+- Turn 008: a guard over a block of 25 games hid a loss in its first 5 games. A guard on a course needs the worst block, not only the mean.
 
 ## Final report (required deliverable)
 
@@ -148,3 +150,4 @@ On completion: self-contained HTML at `docs/research/battleship/report/index.htm
 | 005 | learning | `density-mixed` as the default: random choice among near-best cells while hunting | 49.67 (A) / 49.55 (B) shots against `learner` | 44.54 (A) / 44.40 (B); uniform layouts +0.07 to +0.12 shots | KEEP |
 | 006 | strength | `playout`: play fitting layouts to the end with `density` for the best few cells | 44.06 (A) / 44.27 (B) | 43.72 (A) / 43.92 (B); p95 per move 49 to 60 ms | KEEP (in the list; default unchanged) |
 | 007 | learning | test for a change of the placing habit; after a change only the layouts since then count | `switcher` games 26 to 50: -0.15 (A) / -0.12 (B) | +0.94 (A) / +0.98 (B); steady habits unchanged | KEEP |
+| 008 | learning | no fading for the last 100 layouts | mean gain against `edges`, `centre`, `corner` +1.26 (A) / +1.23 (B) | +1.39 (A) / +1.34 (B); first 5 games after a change -0.56 -> -1.19 (A) | DISCARD (orchestrator overruled a keep by the letter) |

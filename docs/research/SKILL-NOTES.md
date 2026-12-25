@@ -175,3 +175,20 @@ Worked well:
 - "If you change a setting after a guard failed, list every setting that failed, with its numbers." Added after turn 16. The checkpoint has a table of the two failed settings.
 - "Say how you computed the standard error of the difference between the two versions." The sub-agent added a table to the `learn` command that prints the paired difference, so my check was one command.
 - The request for the course in blocks of 5 games. Without it the failed half would not be visible: the 25-game average looks like a full success.
+
+## Project turn 20 / research turn 008: no fading of recent layouts (DISCARD, verdict of the rule overruled)
+
+Part used: "Turn process", the brief template, guard metric, "Verdict rules", trap 4.
+
+**The skill's rule gave a wrong verdict here.** Skill line: "KEEP: primary metric improved beyond noise band AND guard passed". Both were true (z = +5.0 / +4.4; every guard inside its limit), and the sub-agent proposed a keep. I discarded the change, because it makes the bot 0.6 shots worse in the 5 games after an opponent changes habits, and the user named that case as a guard.
+
+In the way:
+
+1. **The guard was mine, and it was too coarse.** I wrote "games 26 to 50 not lower by more than 2 standard errors". The loss sits in games 26 to 30 and is earned back by game 50, so the block passed (z = -1.8 on set B). The skill asks for one guard metric with a limit; it does not say that a guard on a course over time needs its worst part. Cost: one sub-agent turn of about 55 minutes that I could have saved with a better guard, or at least ruled on without an override.
+2. **"Guard passed" at z = -1.8 against a limit of -2 is a pass by the rule.** The skill has a noise band for the primary metric (inside the band = tie = discard) and no band for a guard. A guard that passes inside its own noise is not evidence that nothing broke. Wanted: "a guard that passes by less than one standard error of its limit is reported as open, and the orchestrator rules".
+3. **The override has no place in the record format.** The Achievements log has one verdict column. I wrote "DISCARD (orchestrator overruled a keep by the letter)".
+
+Worked well:
+
+- "Say which part of the hypothesis did not hold" (added to the brief after turn 18). The sub-agent's first line names the failed part, and its "Before you merge" list gave me the three numbers for the ruling.
+- The block table from turn 007 (`--blocks 5`). Without it the loss would not be visible at all.
