@@ -1,0 +1,451 @@
+{
+ "subtitle": "20 turns on the branch claude/funny-hawking-mstu3p: 11 build turns and 9 research turns (000 to 008; 000 is the baseline). All numbers are from fixed seeds; set A was used to choose, set B to confirm. This page shows set B.",
+ "cards": [
+  {
+   "label": "Turns",
+   "value": "20",
+   "note": "11 build turns, 1 baseline turn, 8 hypotheses"
+  },
+  {
+   "label": "Hypotheses kept",
+   "value": "6 of 8",
+   "note": "2 discarded: posterior (002), no fading (008)"
+  },
+  {
+   "label": "Best shooter, mean shots",
+   "value": "43.92",
+   "note": "playout, set B. Baseline hunt-parity: 61.16 (-28%)"
+  },
+  {
+   "label": "Default bot, mean shots",
+   "value": "44.48",
+   "note": "density-mixed, set B. p95 per move under 0.01 ms"
+  },
+  {
+   "label": "Learning, soft habits",
+   "value": "+0.5 to +2.0",
+   "note": "shots saved per game over 50 games; +22.8 for a player with three fixed layouts"
+  },
+  {
+   "label": "Learning, placement",
+   "value": "+6.2",
+   "note": "extra shots for an opponent with a fixed search order"
+  }
+ ],
+ "reference": {
+  "baseline": 61.16,
+  "best": 43.92
+ },
+ "strength_text": "The baseline of the loop is hunt-parity, the classic hunt and target method with a checkerboard search. Counting where each ship can still lie (density) saves 17 shots. One step of playouts on top of it saves another 0.35. The default bot gives up 0.2 shots for a search that an opponent cannot learn.",
+ "strategies": [
+  {
+   "name": "random",
+   "what": "any open cell",
+   "a": "95.36",
+   "b": "95.37",
+   "b_value": 95.37,
+   "median": "97",
+   "worst": "100.00",
+   "win": "0.0%",
+   "p95": "under 0.01 ms",
+   "games": "10,000",
+   "status": "reference"
+  },
+  {
+   "name": "hunt",
+   "what": "random search, then finish the ship",
+   "a": "66.33",
+   "b": "65.95",
+   "b_value": 65.95,
+   "median": "66",
+   "worst": "91.84",
+   "win": "8.4%",
+   "p95": "under 0.01 ms",
+   "games": "10,000",
+   "status": "base strategy"
+  },
+  {
+   "name": "hunt-parity",
+   "what": "the same on a checkerboard",
+   "a": "61.06",
+   "b": "61.16",
+   "b_value": 61.16,
+   "median": "62",
+   "worst": "74.93",
+   "win": "9.5%",
+   "p95": "under 0.01 ms",
+   "games": "10,000",
+   "status": "baseline of the loop"
+  },
+  {
+   "name": "density",
+   "what": "the cell that most ship placements cross",
+   "a": "44.06",
+   "b": "44.27",
+   "b_value": 44.27,
+   "median": "44",
+   "worst": "62.33",
+   "win": "-",
+   "p95": "under 0.01 ms",
+   "games": "10,000",
+   "status": "kept, turn 001"
+  },
+  {
+   "name": "density-mixed",
+   "what": "density with a random choice among near-best cells",
+   "a": "44.27",
+   "b": "44.48",
+   "b_value": 44.48,
+   "median": "44",
+   "worst": "61.14",
+   "win": "49.1%",
+   "p95": "under 0.01 ms",
+   "games": "10,000",
+   "status": "kept, turn 005; the default"
+  },
+  {
+   "name": "posterior",
+   "what": "the cell in the most full layouts that fit",
+   "a": "44.36",
+   "b": "44.48",
+   "b_value": 44.48,
+   "median": "44",
+   "worst": "63.39",
+   "win": "49.7%",
+   "p95": "1.7 ms",
+   "games": "10,000",
+   "status": "discarded, turn 002"
+  },
+  {
+   "name": "playout",
+   "what": "plays fitting layouts to the end for the best few cells",
+   "a": "43.72",
+   "b": "43.92",
+   "b_value": 43.92,
+   "median": "43",
+   "worst": "60.89",
+   "win": "50.9%",
+   "p95": "49 to 60 ms",
+   "games": "10,000",
+   "status": "kept, turn 006; strongest"
+  }
+ ],
+ "strategy_note": "Median, worst 5% and win rate are from set B. The win rate is in full games against density, each side with its own random fleet; its standard error is at most 0.5 points. p95 per move is the highest of the three phases of a game, on one thread. Known results for comparison: Nick Berry (DataGenetics) reports a median of 42 shots for his probability density method and 64 for hunt and target with parity. Our density has a median of 44 and our parity hunt 62. His rules and his way of handling sunk ships may differ from ours, so the 2 shots between 44 and 42 are a distance we report and did not close or explain.",
+ "learning_text": "The bot keeps a small text file per opponent. It remembers where the opponent's ships lay and in which order the opponent searched. Each series of 50 games is played twice from the same seeds, with the memory off and on. The gain is the difference.",
+ "learning": [
+  {
+   "opponent": "edges",
+   "habit": "ships tend to the edges",
+   "bot": "+0.48",
+   "bot_value": 0.48,
+   "opp": "0.00",
+   "wins": "79.4% -> 79.9%",
+   "chart": "bot"
+  },
+  {
+   "opponent": "centre",
+   "habit": "ships tend to the middle",
+   "bot": "+2.01",
+   "bot_value": 2.01,
+   "opp": "0.00",
+   "wins": "81.9% -> 85.8%",
+   "chart": "bot"
+  },
+  {
+   "opponent": "corner",
+   "habit": "ships tend to one quarter",
+   "bot": "+1.18",
+   "bot_value": 1.18,
+   "opp": "0.00",
+   "wins": "81.2% -> 83.2%",
+   "chart": "bot"
+  },
+  {
+   "opponent": "switcher",
+   "habit": "edges for 25 games, then the middle",
+   "bot": "+0.61",
+   "bot_value": 0.61,
+   "opp": "0.00",
+   "wins": "80.3% -> 81.4%",
+   "chart": "bot"
+  },
+  {
+   "opponent": "none",
+   "habit": "no habit",
+   "bot": "-0.03",
+   "bot_value": -0.03,
+   "opp": "0.00",
+   "wins": "81.3% -> 81.2%",
+   "chart": "bot"
+  },
+  {
+   "opponent": "favourites",
+   "habit": "always one of three layouts",
+   "bot": "+22.76",
+   "bot_value": 22.76,
+   "opp": "0.00",
+   "wins": "81.4% -> 98.5%",
+   "chart": "none"
+  },
+  {
+   "opponent": "scanner",
+   "habit": "searches in a fixed order",
+   "bot": "-0.01",
+   "opp": "+6.19",
+   "opp_value": 6.19,
+   "wins": "81.7% -> 94.2%",
+   "chart": "opp"
+  },
+  {
+   "opponent": "loose",
+   "habit": "a personal search order with noise",
+   "bot": "-0.02",
+   "opp": "+6.00",
+   "opp_value": 6.0,
+   "wins": "82.0% -> 92.6%",
+   "chart": "opp"
+  },
+  {
+   "opponent": "density",
+   "habit": "shoots like our density strategy",
+   "bot": "-0.01",
+   "opp": "+5.64",
+   "opp_value": 5.64,
+   "wins": "49.4% -> 67.4%",
+   "chart": "opp"
+  },
+  {
+   "opponent": "learner",
+   "habit": "the learning bot itself",
+   "bot": "+0.01",
+   "opp": "+0.08",
+   "opp_value": 0.08,
+   "wins": "49.3% -> 49.7%",
+   "chart": "opp"
+  }
+ ],
+ "favourites_note": "Not in the chart: favourites, a player who always uses one of three layouts. The bot saves 22.76 shots per game there. The centre gain is partly a weaker start: the default search leans to the border and starts about 1.2 shots worse against a player who hides in the middle.",
+ "placement_note": "The bot places its fleet where the remembered search of this opponent comes last. Against opponents with a random search it places as before (gain 0.00).",
+ "course_text": "The user's guard: learning must not make the bot weaker against an opponent who changes habits. Before turn 007 the bot lost for 5 games after a change and then played level. With a test for a change of habit it learns the new habit from about 6 games after the change. The first 5 games stay bad: about 0.5 shots worse than a bot without memory. Turn 008 tried to gain more against steady habits by not fading recent layouts; that made those 5 games worse (-0.56 to -1.19 on set A) and was discarded.",
+ "course": {
+  "blocks": [
+   "1-5",
+   "6-10",
+   "11-15",
+   "16-20",
+   "21-25",
+   "26-30",
+   "31-35",
+   "36-40",
+   "41-45",
+   "46-50"
+  ],
+  "before": [
+   -0.022,
+   -0.052,
+   0.194,
+   0.613,
+   0.624,
+   -0.607,
+   0.027,
+   -0.001,
+   0.009,
+   -0.011
+  ],
+  "after": [
+   -0.022,
+   -0.076,
+   0.127,
+   0.619,
+   0.578,
+   -0.451,
+   0.403,
+   1.107,
+   1.758,
+   2.079
+  ]
+ },
+ "turns": [
+  {
+   "turn": 1,
+   "kind": "build",
+   "what": "Game engine with rule tests. Check of the old one-by-one placement: it was not uniform (centre cell 22.35% against 21.36%)",
+   "verdict": "built"
+  },
+  {
+   "turn": 2,
+   "kind": "build",
+   "what": "One interface for all strategies, random, hunt, hunt-parity, the bench command",
+   "verdict": "built"
+  },
+  {
+   "turn": 3,
+   "kind": "improve",
+   "research": "000",
+   "what": "Baseline, no code change",
+   "after": "61.16 shots (hunt-parity)",
+   "verdict": "baseline"
+  },
+  {
+   "turn": 4,
+   "kind": "improve",
+   "research": "001",
+   "what": "density: count the placements of each ship afloat",
+   "before": "61.16",
+   "after": "44.27",
+   "change": "-27.6%",
+   "verdict": "KEEP"
+  },
+  {
+   "turn": 5,
+   "kind": "build",
+   "what": "Battle helper: enter miss, hit or sunk, get the next shot",
+   "verdict": "built"
+  },
+  {
+   "turn": 6,
+   "kind": "build",
+   "what": "Full game against the bot, fleet on screen or on paper",
+   "verdict": "built"
+  },
+  {
+   "turn": 7,
+   "kind": "build",
+   "what": "Opponent memory: layouts and search order, one text file per opponent",
+   "verdict": "built"
+  },
+  {
+   "turn": 8,
+   "kind": "build",
+   "what": "Learning benchmark with simulated opponents that have habits",
+   "verdict": "built"
+  },
+  {
+   "turn": 9,
+   "kind": "improve",
+   "research": "002",
+   "what": "posterior: shoot the cell in the most full layouts that fit",
+   "before": "44.27",
+   "after": "44.48",
+   "change": "+0.5%",
+   "verdict": "DISCARD"
+  },
+  {
+   "turn": 10,
+   "kind": "build",
+   "what": "Helper: hit chances, next best cells, warning when no fleet fits",
+   "verdict": "built"
+  },
+  {
+   "turn": 11,
+   "kind": "improve",
+   "research": "003",
+   "what": "The bot shoots by the remembered layouts of this opponent",
+   "before": "gain 0",
+   "after": "+0.6 to +1.4 shots (soft habits), +23 (fixed layouts)",
+   "verdict": "KEEP"
+  },
+  {
+   "turn": 12,
+   "kind": "build",
+   "what": "play --opponent NAME plays the learning bot and saves the memory",
+   "verdict": "built"
+  },
+  {
+   "turn": 13,
+   "kind": "improve",
+   "research": "004",
+   "what": "The bot places its fleet where the remembered search of the opponent comes last",
+   "before": "gain 0",
+   "after": "+6.19 shots for a fixed-order searcher",
+   "verdict": "KEEP"
+  },
+  {
+   "turn": 14,
+   "kind": "build",
+   "what": "Two more simulated opponents: a noisy searcher and the learning bot itself",
+   "verdict": "built"
+  },
+  {
+   "turn": 15,
+   "kind": "build",
+   "what": "play --place (lay the fleet out step by step) and hint in a game",
+   "verdict": "built"
+  },
+  {
+   "turn": 16,
+   "kind": "improve",
+   "research": "005",
+   "what": "density-mixed as the default: random choice among near-best cells. Metric: shots against the learning opponent",
+   "before": "49.55",
+   "after": "44.40",
+   "change": "-10.4%",
+   "verdict": "KEEP"
+  },
+  {
+   "turn": 17,
+   "kind": "improve",
+   "research": "006",
+   "what": "playout: play fitting layouts to the end with density for the best few cells",
+   "before": "44.27",
+   "after": "43.92",
+   "change": "-0.8%",
+   "verdict": "KEEP (not the default)"
+  },
+  {
+   "turn": 18,
+   "kind": "improve",
+   "research": "007",
+   "what": "A test for a change of the placing habit. Metric: gain against the switcher in games 26 to 50",
+   "before": "-0.12",
+   "after": "+0.98",
+   "verdict": "KEEP"
+  },
+  {
+   "turn": 19,
+   "kind": "build",
+   "what": "From playing as a user: boards after each exchange, a message for cells off the board, the helper names answers that may be wrong",
+   "verdict": "built"
+  },
+  {
+   "turn": 20,
+   "kind": "improve",
+   "research": "008",
+   "what": "No fading for the last 100 layouts. Metric: mean gain against edges, centre, corner",
+   "before": "+1.23",
+   "after": "+1.34",
+   "change": "+9%",
+   "verdict": "DISCARD (worse after a change of habit)"
+  }
+ ],
+ "outputs_text": "The two outputs are text, so they are shown as text. Left: the benchmark of turn 000 with the three base strategies. Right: the same command on the final code with all seven strategies. The shot counts of random, hunt and hunt-parity are identical in both, digit for digit: the benchmark is deterministic and no later change touched them. The times in the right output are from a run on 4 threads, which slows single moves; the speed guard is measured on one thread (playout: p95 49 to 60 ms).",
+ "findings": [
+  "Counting placements ship by ship (density) is the big step: 61.16 to 44.27 shots.",
+  "Exact shares of full layouts (posterior) are right and still 0.2 shots worse as a shooting rule: they finish a found ship sooner and hunt longer.",
+  "One step of playouts on top of density saves 0.35 shots (z = -5.3 on set B) at about 50 ms per move.",
+  "A shooter without random choice can be learned. An opponent that hides where density looks last costs it about 5 shots. A random choice among near-best cells takes that back for 0.1 to 0.2 shots on random fleets. About 60% of the measured gain depends on the simulated learner's own test for a pattern.",
+  "Remembered layouts save 0.5 to 2 shots per game against soft habits and 23 against a player with fixed layouts, at no cost against a player with no habit (-0.03).",
+  "Placing the fleet where the opponent searches late costs a habitual searcher 6 shots, with noise in the search order too.",
+  "After a change of habit the bot is worse than a stranger for about 5 games (0.5 shots). Reacting sooner cost steady habits more than it gave.",
+  "A guard over a block of games can hide a loss at its start. Turn 008 passed its guard and was discarded for the first 5 games after a change."
+ ],
+ "setup": [
+  "The bot and the battle helper: density-mixed (the default). Answers come in under 0.01 ms at p95.",
+  "The strongest shot on random fleets: assist --strategy playout. About 0.35 shots better, p95 about 50 ms, single moves up to 0.3 s.",
+  "Against a known person: play --place --opponent NAME. The bot uses the layouts and the search order it remembers, with fading 0.98 and the change test."
+ ],
+ "remaining": [
+  "The first 5 games after a change of habit. The benchmark needs an opponent that changes more than once and in more than one way before more tuning.",
+  "Search against a careful hider: at least 3.8 shots remain there.",
+  "Playouts: bound the slowest moves; a stronger playout policy; playouts on top of density-mixed and with remembered weights. playout against a learning opponent is not measured.",
+  "Placement against an unknown opponent, from the first game on.",
+  "The simulated opponents are our own models of habits. No games against people were measured.",
+  "Distance from known results: Berry's median of 42 for his density method against our 44. Not explained."
+ ],
+ "method": [
+  "Release build, fixed seeds, 10,000 games per set for strength, 400 series of 50 games for learning. Every strategy shoots at the same fleets.",
+  "Keep rule: better by more than 3 standard errors of the paired difference on set A and more than 2 on set B, and every guard passes (tests, no illegal shot, only the knowledge of a real player, p95 per move under 100 ms).",
+  "Each research turn ran in its own git worktree with a sub-agent. The orchestrator re-ran set B itself for every keep, wrote a review into the checkpoint, and had a fresh reviewer read each change before it was kept. The discard of turn 008 was not re-run.",
+  "The loop followed skills/autoresearch/SKILL.md of monodyle/agentic-framework at commit c367347. Notes on the skill are in docs/research/SKILL-NOTES.md."
+ ]
+}

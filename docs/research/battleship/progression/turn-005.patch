@@ -1,0 +1,887 @@
+diff --git a/src/cli/assist.rs b/src/cli/assist.rs
+index 6b5be85..7f474de 100644
+--- a/src/cli/assist.rs
++++ b/src/cli/assist.rs
+@@ -4,10 +4,17 @@ use crate::ui::assist::{run_loop, Session};
+ 
+ pub fn run(mut args: Args) -> Result<(), String> {
+     let name = args.take_text("strategy")?.unwrap_or_else(|| DEFAULT.to_string());
+-    let seed: u64 = args.take("seed", 1)?;
++    let seed = args.take_text("seed")?;
+     let shots = args.take_text("shots")?.unwrap_or_default();
+     let once = args.take_flag("once")?;
+     args.finish()?;
++    // A new order of shots in every game. With `--once` each shot is a call of
++    // its own, and the calls for one game must share a seed.
++    let seed: u64 = match seed {
++        Some(text) => text.parse().map_err(|_| format!("--seed: cannot read {text:?}"))?,
++        None if once => 1,
++        None => rand::random(),
++    };
+     let shooter = by_name(&name, seed).ok_or(format!("unknown strategy {name:?}"))?;
+     let mut session = Session::with_shots(shooter, &shots)?;
+     if once {
+diff --git a/src/cli/learn.rs b/src/cli/learn.rs
+index 12355a2..66fe767 100644
+--- a/src/cli/learn.rs
++++ b/src/cli/learn.rs
+@@ -2,15 +2,20 @@ use super::Args;
+ use crate::hiding::Score;
+ use crate::learnbench::{mean_se, run, SeriesResult};
+ use crate::learner::LearnConfig;
++use crate::strategy::Mixing;
+ use crate::opponent::{KINDS, SWITCH_AT};
+ 
++/// The seeds of the two sets.
++pub const SET_A: u64 = 0x1EA2_A000;
++pub const SET_B: u64 = 0x1EA2_B000;
++
+ pub fn run_command(mut args: Args) -> Result<(), String> {
+     let series: usize = args.take("series", 200)?;
+     let games: usize = args.take("games", 50)?;
+     let set = args.take_text("set")?.unwrap_or_else(|| "A".to_string());
+     let base_seed: u64 = match set.as_str() {
+-        "A" | "a" => 0x1EA2_A000,
+-        "B" | "b" => 0x1EA2_B000,
++        "A" | "a" => SET_A,
++        "B" | "b" => SET_B,
+         _ => return Err("--set must be A or B".to_string()),
+     };
+     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+@@ -33,6 +38,9 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+     if let Some(name) = args.take_text("score")? {
+         with.hiding.score = Score::by_name(&name).ok_or("--score must be cells, ships, last, replay or replay-any")?;
+     }
++    if let Some(text) = args.take_text("mixing")? {
++        with.mixing = Mixing::parse(&text).ok_or(format!("--mixing: cannot read the rule {text:?}"))?;
++    }
+     args.finish()?;
+     if with.hiding.draws == 0 || !with.hiding.gate.is_finite() || !(0.0..=100.0).contains(&with.hiding.jitter) {
+         return Err("--draws must be at least 1, --gate a finite number, and --jitter from 0 to 100".to_string());
+diff --git a/src/cli/mixing.rs b/src/cli/mixing.rs
+new file mode 100644
+index 0000000..2edc588
+--- /dev/null
++++ b/src/cli/mixing.rs
+@@ -0,0 +1,107 @@
++use super::Args;
++use crate::arena::{play_solo, play_solo_traced};
++use crate::bench::{strategy_seed, SeedSet};
++use crate::hiding::{pattern, Hiding};
++use crate::learnbench::{mean_se, play_series_against};
++use crate::learner::{LearnConfig, Learner};
++use crate::memory::Memory;
++use crate::strategy::{Density, Mixing};
++use std::io::Write as _;
++
++const GAMES: usize = 50;
++
++/// Compares rules for the random choices of the shooter with the fixed
++/// shooter, from the same seeds: the cost on uniform layouts, and the shots
++/// saved against an opponent that learns.
++///
++/// The opponent of the benchmark uses what it remembers of our search only
++/// after a test for a pattern. So a rule can win by hiding the order, or only
++/// by staying under the limit of this test. To tell the two apart, the last
++/// columns take the test away, and then let the opponent choose from 100
++/// layouts instead of 20.
++pub fn run_command(mut args: Args) -> Result<(), String> {
++    let list = args.take_text("rules")?.unwrap_or_else(|| "ties,default".to_string());
++    let games: usize = args.take("games", 40_000)?;
++    let series: usize = args.take("series", 60)?;
++    let set_name = args.take_text("set")?.unwrap_or_else(|| "A".to_string());
++    let set = SeedSet::parse(&set_name).ok_or("--set must be A or B")?;
++    let learn_seed = if set == SeedSet::A { super::learn::SET_A } else { super::learn::SET_B };
++    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
++    let threads: usize = args.take("threads", cores)?.max(1);
++    args.finish()?;
++    if games < 2 || series < 2 {
++        return Err("--games and --series must be at least 2".to_string());
++    }
++    let read = |text: &str| Mixing::parse(text).ok_or(format!("cannot read the rule {text:?}"));
++    let rules = list.split(',').map(|text| Ok((text, read(text)?))).collect::<Result<Vec<_>, String>>()?;
++
++    let solo = |mixing| {
++        parallel(games, threads, |g| {
++            let mut shooter = Density::new().mixed(mixing, strategy_seed(set, g, "density-mixed"));
++            play_solo(&mut shooter, set.fleet(g)).shots as f64
++        })
++    };
++    // The mean shots of our bot in each series. Both sides shoot by the rule.
++    let against = |mixing, draws, gate| {
++        let on = LearnConfig { mixing, ..LearnConfig::ON };
++        let rival = LearnConfig { hiding: Hiding { draws, gate, ..Hiding::DEFAULT }, ..on };
++        parallel(series, threads, |s| {
++            let result = play_series_against("learner", learn_seed, s, GAMES, on, rival).expect("a known opponent");
++            result.bot_shots.iter().sum::<usize>() as f64 / GAMES as f64
++        })
++    };
++    let rivals = [(Hiding::DEFAULT.draws, Hiding::DEFAULT.gate), (20, 0.0), (100, 0.0)];
++
++    println!("Random choices of the shooter, seed set {set_name}: {games} uniform layouts, {series} series of {GAMES} games");
++    println!("Shots of our bot +- standard error over series, and in brackets the shots saved against `fixed`");
++    println!("+- standard error of the difference, series by series.\n");
++    println!(
++        "{:<28} {:>16} {:>30} {:>30} {:>30} {:>9}",
++        "rule", "uniform: cost", "learner", "no test for a pattern", "no test, 100 layouts", "over gate"
++    );
++    let fixed = read("fixed")?;
++    let (fixed_solo, fixed_series) = (solo(fixed), rivals.map(|(draws, gate)| against(fixed, draws, gate)));
++    for (text, mixing) in std::iter::once(("fixed", fixed)).chain(rules) {
++        let (cost, se) = mean_se(&minus(&solo(mixing), &fixed_solo));
++        print!("{text:<28} {cost:>+8.3} +-{se:<5.3}");
++        for ((draws, gate), fixed) in rivals.iter().zip(&fixed_series) {
++            let shots = against(mixing, *draws, *gate);
++            let ((mean, se), (saved, saved_se)) = (mean_se(&shots), mean_se(&minus(fixed, &shots)));
++            print!("  {mean:>6.2} +-{se:.2} ({saved:>+5.2} +-{saved_se:.2})");
++            std::io::stdout().flush().ok();
++        }
++        // How often the search shows a pattern within a series, to an
++        // opponent who sees every shot of every game.
++        let over = parallel(series, threads, |s| {
++            let mut watcher = Learner::new(Memory::new(), LearnConfig::ON);
++            (0..GAMES).any(|g| {
++                let game = s * GAMES + g;
++                let mut shooter = Density::new().mixed(mixing, strategy_seed(set, game, "watched"));
++                let fleet = set.fleet(game);
++                let (_, shots) = play_solo_traced(&mut shooter, fleet.clone());
++                watcher.observe(&fleet, &shots);
++                pattern(&watcher.memory) >= Hiding::DEFAULT.gate
++            })
++        });
++        println!("  {:>6.1}%", 100.0 * over.iter().filter(|o| **o).count() as f64 / series as f64);
++    }
++    println!("\nOver gate: series in which the shots of 50 games show a pattern, by the test of `hiding`.");
++    Ok(())
++}
++
++fn minus(a: &[f64], b: &[f64]) -> Vec<f64> {
++    a.iter().zip(b).map(|(a, b)| a - b).collect()
++}
++
++/// Runs `job` for 0..n on some threads and returns the results in order.
++fn parallel<T: Send>(n: usize, threads: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
++    let mut out: Vec<(usize, T)> = std::thread::scope(|scope| {
++        let job = &job;
++        let handles: Vec<_> = (0..threads)
++            .map(|t| scope.spawn(move || (t..n).step_by(threads).map(|i| (i, job(i))).collect::<Vec<_>>()))
++            .collect();
++        handles.into_iter().flat_map(|h| h.join().expect("a thread panicked")).collect()
++    });
++    out.sort_by_key(|(i, _)| *i);
++    out.into_iter().map(|(_, v)| v).collect()
++}
+diff --git a/src/cli/mod.rs b/src/cli/mod.rs
+index 77a1f5d..a5738bb 100644
+--- a/src/cli/mod.rs
++++ b/src/cli/mod.rs
+@@ -5,6 +5,7 @@ mod assist;
+ mod bench;
+ mod heatmap;
+ mod learn;
++mod mixing;
+ mod play;
+ 
+ pub use args::Args;
+@@ -16,7 +17,8 @@ Commands:
+   assist    Battle helper: enter the answer to each shot, get the next shot
+             --strategy NAME (default: the strongest)  --seed N
+             --shots E5:m,D4:h,D5:s:destroyer (start from these shots)
+-            --once (print the next shot and stop)
++            --once (print the next shot and stop; the seed is then 1 if not given,
++                    so that calls for one game belong together)
+   play      Play a full game against the bot
+             --fleet carrier:A1:h,battleship:B3:v,cruiser:D5:h,submarine:F7:v,destroyer:J1:v
+                     (your ships: first cell, then h = to the right or v = down;
+@@ -38,6 +40,12 @@ Commands:
+             --no-layouts / --no-shots (switch one use of the memory off)
+             --draws N  --score cells|ships|last|replay|replay-any  --jitter X  --gate X
+                     (how the bot places its ships, see src/hiding.rs)
++            --mixing RULE (random choices of the bot's shooter, also when it is the
++                    opponent `learner`; `fixed` = the shooter before turn 005)
++  mixing    Compare rules for the random choices of the shooter
++            --rules RULE,RULE,... (default ties,default)  with RULE = default, or name:first:last:hunt|all:border:map
++                    (names: fixed ties share colour wavecolour noise wave, see src/strategy/mixing.rs)
++            --games N (default 40000)  --series N (default 60)  --set A|B  --threads N
+   opponents   List the simulated opponents
+   strategies  List the strategies
+   heatmap   How often each cell holds a ship in a random layout
+@@ -58,6 +66,7 @@ pub fn run(raw: &[String]) -> i32 {
+         "assist" => assist::run(args),
+         "play" => play::run(args),
+         "learn" => learn::run_command(args),
++        "mixing" => mixing::run_command(args),
+         "opponents" => {
+             for k in crate::opponent::KINDS {
+                 println!("{:<11} {}", k.name, k.about);
+@@ -66,7 +75,7 @@ pub fn run(raw: &[String]) -> i32 {
+         }
+         "strategies" => {
+             for e in crate::strategy::STRATEGIES {
+-                println!("{:<12} {}", e.name, e.about);
++                println!("{:<14} {}", e.name, e.about);
+             }
+             args.finish()
+         }
+diff --git a/src/learnbench.rs b/src/learnbench.rs
+index 21ad5ee..e55ef40 100644
+--- a/src/learnbench.rs
++++ b/src/learnbench.rs
+@@ -53,6 +53,11 @@ pub fn decide(bot_needs: usize, opponent_needs: usize, bot_first: bool) -> (bool
+ 
+ /// Plays one series of `games` games against a new opponent of this kind.
+ pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, config: LearnConfig) -> Option<SeriesResult> {
++    play_series_against(kind, base_seed, series, games, config, LearnConfig::ON)
++}
++
++/// The same, with other settings for the opponent that learns.
++pub fn play_series_against(kind: &str, base_seed: u64, series: usize, games: usize, config: LearnConfig, rival: LearnConfig) -> Option<SeriesResult> {
+     // Each kind of opponent gets seeds of its own, so that the rows of the
+     // benchmark are independent of each other.
+     let base_seed = kind.bytes().fold(base_seed, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+@@ -60,7 +65,7 @@ pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, conf
+     let mut learner = Learner::new(Memory::new(), config);
+     // An opponent that learns is the learning bot on the other side. It
+     // learns in both arms, so the arms differ only in what our bot does.
+-    let mut rival = opponent.kind.learns.then(|| Learner::new(Memory::new(), LearnConfig::ON));
++    let mut rival = opponent.kind.learns.then(|| Learner::new(Memory::new(), rival));
+     let mut result = SeriesResult::default();
+     for game in 0..games {
+         let mut opponent_rng = StdRng::seed_from_u64(seed(base_seed, series, game, 2));
+@@ -96,8 +101,12 @@ pub fn play_series(kind: &str, base_seed: u64, series: usize, games: usize, conf
+ }
+ 
+ /// Both arms of many series, on `threads` threads: `(without, with)` per series.
++/// The rule for the random choices of the shooter (`with.mixing`) holds for
++/// both arms and for the opponent that learns: all of them are the same bot.
+ pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnConfig, threads: usize) -> Option<Vec<(SeriesResult, SeriesResult)>> {
+     Opponent::new(kind, 0)?;
++    let off = LearnConfig { mixing: with.mixing, ..LearnConfig::OFF };
++    let rival = LearnConfig { mixing: with.mixing, ..LearnConfig::ON };
+     let threads = threads.clamp(1, series.max(1));
+     let mut out: Vec<Option<(SeriesResult, SeriesResult)>> = vec![None; series];
+     std::thread::scope(|scope| {
+@@ -107,9 +116,9 @@ pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnC
+                     (t..series)
+                         .step_by(threads)
+                         .map(|s| {
+-                            let off = play_series(kind, base_seed, s, games, LearnConfig::OFF).expect("known kind");
+-                            let on = play_series(kind, base_seed, s, games, with).expect("known kind");
+-                            (s, (off, on))
++                            let without = play_series_against(kind, base_seed, s, games, off, rival).expect("known kind");
++                            let on = play_series_against(kind, base_seed, s, games, with, rival).expect("known kind");
++                            (s, (without, on))
+                         })
+                         .collect::<Vec<_>>()
+                 })
+diff --git a/src/learner.rs b/src/learner.rs
+index 3444462..9e29970 100644
+--- a/src/learner.rs
++++ b/src/learner.rs
+@@ -5,7 +5,7 @@ use crate::engine::{Cell, Fleet, Outcome};
+ use crate::habits::placement_weights;
+ use crate::hiding::{self, Hiding};
+ use crate::memory::Memory;
+-use crate::strategy::{by_name, Density, Shooter, DEFAULT};
++use crate::strategy::{Density, Mixing, Shooter};
+ use rand::RngCore;
+ 
+ /// What the bot does with its memory.
+@@ -20,14 +20,16 @@ pub struct LearnConfig {
+     /// How much of the old counts is kept when a new game is recorded
+     /// (1 = never forget).
+     pub keep: f64,
++    /// The random choices of the shooter, with and without a memory.
++    pub mixing: Mixing,
+ }
+ 
+ impl LearnConfig {
+     /// A bot that records but does not use what it recorded.
+-    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0 };
++    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0, mixing: Mixing::DEFAULT };
+     /// The settings the bot plays with. It forgets 2% per game: after a change
+     /// of habits the old layouts then lose their say sooner.
+-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98 };
++    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98, mixing: Mixing::DEFAULT };
+ }
+ 
+ pub struct Learner {
+@@ -44,10 +46,10 @@ impl Learner {
+     pub fn shooter(&self, seed: u64) -> Box<dyn Shooter> {
+         if self.config.use_layouts {
+             if let Some(weights) = placement_weights(&self.memory) {
+-                return Box::new(Density::with_weights(weights));
++                return Box::new(Density::with_weights(weights).mixed(self.config.mixing, seed));
+             }
+         }
+-        by_name(DEFAULT, seed).expect("the default strategy exists")
++        Box::new(Density::new().mixed(self.config.mixing, seed))
+     }
+ 
+     /// The bot's layout for the next game against this opponent.
+diff --git a/src/strategy/density.rs b/src/strategy/density.rs
+index e0f0b5c..c6f0d5e 100644
+--- a/src/strategy/density.rs
++++ b/src/strategy/density.rs
+@@ -1,3 +1,4 @@
++use super::mixing::{Mixing, Tastes};
+ use super::{Knowledge, Shooter};
+ use crate::engine::layout::placements;
+ use crate::engine::{Cell, Outcome, CELLS, FLEET, SIZE};
+@@ -15,18 +16,21 @@ const HIT_WEIGHT: f64 = 6.0;
+ /// article. The ships are counted one by one, so it does not notice that two
+ /// ships cannot share a cell.
+ ///
+-/// It makes no random choices: the same position gives the same shot.
++/// Without [`Density::mixed`] it makes no random choices: the same position
++/// gives the same shot.
+ pub struct Density {
+     /// Every placement on the empty board, by ship, in `FLEET` order.
+     placements: [Vec<u128>; 5],
+     /// How likely each placement is before the first shot, against the
+     /// average place of the ship. `None` counts them all the same.
+     weights: Option<[Vec<f64>; 5]>,
++    /// The random choices of this game. `None` always takes the best cell.
++    tastes: Option<Tastes>,
+ }
+ 
+ impl Density {
+     pub fn new() -> Density {
+-        Density { placements: FLEET.map(|kind| placements(SIZE, SIZE, kind.len())), weights: None }
++        Density { placements: FLEET.map(|kind| placements(SIZE, SIZE, kind.len())), weights: None, tastes: None }
+     }
+ 
+     /// Each placement of a ship afloat counts with its weight. `weights` has
+@@ -42,6 +46,12 @@ impl Density {
+         Density { weights: Some(weights), ..plain }
+     }
+ 
++    /// The same shooter with random choices among good cells. The seed fixes
++    /// them for a whole game: the same seed and position give the same shot.
++    pub fn mixed(self, mixing: Mixing, seed: u64) -> Density {
++        Density { tastes: Some(Tastes::new(mixing, seed)), ..self }
++    }
++
+     /// For each sunk ship, the placements that fit its "sunk" answer.
+     ///
+     /// The shot that sinks a ship is the last one on it. So the ship lies on
+@@ -128,6 +138,9 @@ impl Density {
+ impl Shooter for Density {
+     fn next_shot(&mut self, knowledge: &Knowledge) -> Cell {
+         let scores = self.scores(knowledge);
++        if let Some(tastes) = &self.tastes {
++            return tastes.choose(knowledge, &scores);
++        }
+         // Ties go to the cells where row + column is odd, then to the first
+         // cell. On average this is as good as preferring the centre, and the
+         // slowest games are about one shot shorter.
+diff --git a/src/strategy/mixing.rs b/src/strategy/mixing.rs
+new file mode 100644
+index 0000000..9b7562a
+--- /dev/null
++++ b/src/strategy/mixing.rs
+@@ -0,0 +1,179 @@
++//! Random choices among good cells, so that an opponent who remembers the
++//! shots cannot learn the order of the search.
++//!
++//! The seed fixes the choices for a whole game: a number for each cell, the
++//! colour of the board (as on a chess board) that goes first, and how much the
++//! border is worth. So the same seed and position give the same shot.
++
++use super::Knowledge;
++use crate::engine::{Cell, CELLS, FLEET, SIZE};
++use rand::rngs::StdRng;
++use rand::{Rng, SeedableRng};
++use std::f64::consts::PI;
++
++/// How a cell is picked from the scores. The bot plays with `Colour`. The
++/// others are kept to re-run the comparison (`battleship mixing`).
++#[derive(Copy, Clone, Debug, PartialEq)]
++pub enum Rule {
++    /// The best cell, and always the same one of equal cells: no random choice.
++    Fixed,
++    /// The best cell. A random turn or mirror image of the board settles ties.
++    Ties,
++    /// Any cell with at least `1 - size` of the best score, by the random numbers.
++    Share,
++    /// The same, but the cells of one colour go first. Every ship covers both
++    /// colours, so keeping to one wastes fewer shots.
++    Colour,
++    /// Like `Colour`, by a smooth random map.
++    WaveColour,
++    /// Each score loses a random part, up to `size`.
++    Noise,
++    /// Like `Noise`, by a smooth random map.
++    Wave,
++}
++
++/// The settings of the random choices.
++#[derive(Copy, Clone, Debug, PartialEq)]
++pub struct Mixing {
++    pub rule: Rule,
++    /// How far below the best score a cell may be, at the first shot.
++    pub first: f64,
++    /// The same from shot 50 on. In between it changes evenly.
++    pub last: f64,
++    /// With an open hit, mix only equal scores.
++    pub hunting_only: bool,
++    /// While no hit is open, a corner cell scores up to this much more (as a
++    /// share), and the cells between middle and corner a part of it. How much
++    /// is drawn for each game. The plain scores leave the border for last in
++    /// every game, and an opponent can hide there.
++    pub border: f64,
++    /// While no hit is open, a smooth random map adds up to this share.
++    pub map: f64,
++}
++
++impl Mixing {
++    /// The settings the bot plays with.
++    pub const DEFAULT: Mixing =
++        Mixing { rule: Rule::Colour, first: 0.1, last: 0.1, hunting_only: true, border: 0.6, map: 0.0 };
++
++    /// Reads `rule:first:last:hunt|all:border:map`. Parts left out at the end
++    /// are 0 (and `all`). `default` stands for the settings of the bot.
++    pub fn parse(text: &str) -> Option<Mixing> {
++        if text == "default" {
++            return Some(Mixing::DEFAULT);
++        }
++        let parts: Vec<&str> = text.split(':').collect();
++        let rule = match parts[0] {
++            "fixed" => Rule::Fixed,
++            "ties" => Rule::Ties,
++            "share" => Rule::Share,
++            "colour" => Rule::Colour,
++            "wavecolour" => Rule::WaveColour,
++            "noise" => Rule::Noise,
++            "wave" => Rule::Wave,
++            _ => return None,
++        };
++        let number = |i: usize| match parts.get(i) {
++            None => Some(0.0),
++            Some(text) => text.parse::<f64>().ok().filter(|n| (0.0..=10.0).contains(n)),
++        };
++        let hunting_only = match parts.get(3) {
++            None | Some(&"all") => false,
++            Some(&"hunt") => true,
++            _ => return None,
++        };
++        let mixing = Mixing { rule, first: number(1)?, last: number(2)?, hunting_only, border: number(4)?, map: number(5)? };
++        (mixing.first <= 1.0 && mixing.last <= 1.0 && parts.len() <= 6).then_some(mixing)
++    }
++}
++
++/// The random choices of one game.
++pub struct Tastes {
++    mixing: Mixing,
++    /// Which of two good cells goes first, from 0 to 1.
++    likes: [f64; CELLS],
++    colour: usize,
++    /// Mirror the rows, mirror the columns, swap rows and columns.
++    turn: (bool, bool, bool),
++    /// What the score of each cell is multiplied with while no hit is open.
++    lean: [f64; CELLS],
++}
++
++impl Tastes {
++    pub fn new(mixing: Mixing, seed: u64) -> Tastes {
++        let mut rng = StdRng::seed_from_u64(seed);
++        let smooth = smooth_map(&mut rng);
++        let likes = match mixing.rule {
++            Rule::Wave | Rule::WaveColour => smooth,
++            _ => std::array::from_fn(|_| rng.gen()),
++        };
++        let border = mixing.border * rng.gen::<f64>();
++        let mut lean = [1.0; CELLS];
++        for cell in Cell::all() {
++            // Twice the distance from the middle: 2 for a middle cell, 18 for a corner.
++            let off = |x: usize| (2.0 * x as f64 - 9.0).abs();
++            let outward = (off(cell.row()) + off(cell.col()) - 2.0) / 16.0;
++            lean[cell.index()] += border * outward + mixing.map * smooth[cell.index()];
++        }
++        Tastes { mixing, likes, colour: rng.gen_range(0..2), turn: rng.gen(), lean }
++    }
++
++    /// The next shot, from the score of each cell. Always an open cell.
++    pub fn choose(&self, knowledge: &Knowledge, scores: &[f64; CELLS]) -> Cell {
++        let Mixing { rule, first, last, hunting_only, .. } = self.mixing;
++        let sunk: usize = FLEET.iter().filter(|kind| knowledge.is_sunk(**kind)).map(|kind| kind.len()).sum();
++        let hunting = knowledge.hit_mask().count_ones() as usize == sunk;
++        let score = |cell: Cell| scores[cell.index()] * if hunting { self.lean[cell.index()] } else { 1.0 };
++        let size = match hunting_only && !hunting {
++            true => 0.0,
++            false => first + (last - first) * (knowledge.shots_fired() as f64 / 50.0).min(1.0),
++        };
++        let best = knowledge.open_cells().map(score).fold(0.0, f64::max);
++        // The last factor lets equal scores tie when the sums were rounded.
++        let good = best * (1.0 - size) * (1.0 - 1e-12);
++        // Higher is better: the first number, then the second.
++        let key = |cell: Cell| {
++            let (score, like) = (score(cell), self.likes[cell.index()]);
++            let colour = |odd: usize| f64::from(u8::from((cell.row() + cell.col()) % 2 == odd));
++            match rule {
++                Rule::Fixed => (score, colour(1)),
++                Rule::Ties => (score, self.turned(cell)),
++                Rule::Share if score >= good => (f64::INFINITY, like),
++                Rule::Colour | Rule::WaveColour if score >= good => (f64::INFINITY, 2.0 * colour(self.colour) + like),
++                Rule::Share | Rule::Colour | Rule::WaveColour => (score, 0.0),
++                Rule::Noise | Rule::Wave => (score * (1.0 - size * like), 2.0 * colour(self.colour) + like),
++            }
++        };
++        knowledge
++            .open_cells()
++            .reduce(|best, cell| if key(cell) > key(best) { cell } else { best })
++            .expect("a cell is open while a ship is afloat")
++    }
++
++    /// The tie rule of the fixed shooter on the turned board: cells where row
++    /// + column is odd first, then the first cell.
++    fn turned(&self, cell: Cell) -> f64 {
++        let flip = |x: usize, mirror: bool| if mirror { SIZE - 1 - x } else { x };
++        let (row, col) = (flip(cell.row(), self.turn.0), flip(cell.col(), self.turn.1));
++        let (row, col) = if self.turn.2 { (col, row) } else { (row, col) };
++        ((row + col) % 2) as f64 - (row * SIZE + col) as f64 / 1000.0
++    }
++}
++
++/// A random map without sharp steps, from 0 to 1: a sum of slow waves.
++fn smooth_map(rng: &mut StdRng) -> [f64; CELLS] {
++    let mut parts = [[0.0; 4]; 4];
++    parts.iter_mut().flatten().for_each(|part| *part = rng.gen_range(-1.0..1.0));
++    let wave = |k: usize, x: usize| (PI * k as f64 * (x as f64 + 0.5) / SIZE as f64).cos();
++    let mut map = [0.0; CELLS];
++    for cell in Cell::all() {
++        for (i, row) in parts.iter().enumerate() {
++            for (j, part) in row.iter().enumerate().filter(|(j, _)| i + j > 0) {
++                map[cell.index()] += part * wave(i, cell.row()) * wave(j, cell.col());
++            }
++        }
++    }
++    let low = map.iter().fold(f64::MAX, |m, v| m.min(*v));
++    let high = map.iter().fold(f64::MIN, |m, v| m.max(*v));
++    map.map(|v| (v - low) / (high - low))
++}
+diff --git a/src/strategy/mod.rs b/src/strategy/mod.rs
+index ad6de50..4c80189 100644
+--- a/src/strategy/mod.rs
++++ b/src/strategy/mod.rs
+@@ -7,12 +7,14 @@
+ mod density;
+ mod hunt_target;
+ mod knowledge;
++mod mixing;
+ mod posterior;
+ mod random;
+ 
+ pub use density::Density;
+ pub use hunt_target::HuntTarget;
+ pub use knowledge::{Knowledge, KnowledgeError};
++pub use mixing::{Mixing, Rule};
+ pub use posterior::{some_layout_fits, Posterior};
+ pub use random::RandomShooter;
+ 
+@@ -58,6 +60,11 @@ pub const STRATEGIES: &[Entry] = &[
+         about: "the cell that the most placements of the ships afloat cover",
+         build: |_| Box::new(Density::new()),
+     },
++    Entry {
++        name: "density-mixed",
++        about: "like density, with a random choice among good cells: another order in every game",
++        build: |seed| Box::new(Density::new().mixed(Mixing::DEFAULT, seed)),
++    },
+     Entry {
+         name: "posterior",
+         about: "the cell that holds a ship in the most full layouts that fit",
+@@ -65,8 +72,10 @@ pub const STRATEGIES: &[Entry] = &[
+     },
+ ];
+ 
+-/// The strongest strategy that meets the speed target. The battle helper uses it.
+-pub const DEFAULT: &str = "density";
++/// The strategy of the bot and of the battle helper. On uniform layouts it is
++/// about as strong as `density`. `density` shoots in the same order in every
++/// game, and an opponent who remembers that hides where it looks last.
++pub const DEFAULT: &str = "density-mixed";
+ 
+ /// Builds the strategy with this name.
+ pub fn by_name(name: &str, seed: u64) -> Option<Box<dyn Shooter>> {
+diff --git a/tests/habits.rs b/tests/habits.rs
+index c8784b5..e740b4f 100644
+--- a/tests/habits.rs
++++ b/tests/habits.rs
+@@ -6,7 +6,7 @@ use battleship::habits::placement_weights;
+ use battleship::learner::{LearnConfig, Learner};
+ use battleship::memory::Memory;
+ use battleship::opponent::{Opponent, KINDS};
+-use battleship::strategy::{by_name, Density, Posterior, DEFAULT};
++use battleship::strategy::{by_name, Density, Mixing, Posterior, DEFAULT};
+ use rand::rngs::StdRng;
+ use rand::SeedableRng;
+ use std::time::{Duration, Instant};
+@@ -69,7 +69,7 @@ fn without_games_or_when_switched_off_the_bot_shoots_as_before() {
+         }
+         // Equal weights are no weights.
+         let ones = FLEET.map(|kind| vec![1.0; 2 * SIZE * (SIZE + 1 - kind.len())]);
+-        assert_eq!(play_solo_traced(&mut Density::with_weights(ones), fleet).1, plain);
++        assert_eq!(play_solo_traced(&mut Density::with_weights(ones).mixed(Mixing::DEFAULT, 1), fleet).1, plain);
+     }
+ }
+ 
+diff --git a/tests/learning.rs b/tests/learning.rs
+index 21a2b46..428fdac 100644
+--- a/tests/learning.rs
++++ b/tests/learning.rs
+@@ -3,10 +3,10 @@
+ 
+ use battleship::arena::play_solo;
+ use battleship::engine::{Cell, Fleet, SIZE};
+-use battleship::learnbench::{decide, mean_se, play_series, run};
++use battleship::learnbench::{decide, mean_se, play_series, play_series_against, run};
+ use battleship::learner::LearnConfig;
+ use battleship::opponent::{Opponent, KINDS, SWITCH_AT};
+-use battleship::strategy::Knowledge;
++use battleship::strategy::{Knowledge, Mixing};
+ use rand::rngs::StdRng;
+ use rand::SeedableRng;
+ use std::collections::HashSet;
+@@ -239,11 +239,15 @@ fn the_loose_searcher_keeps_to_its_order_only_roughly() {
+ fn an_opponent_that_learns_beats_a_bot_that_does_not() {
+     // The learning opponent is the bot's own learner on the other side. A
+     // bot that ignores its memory loses most games against it, and a bot
+-    // that learns too plays about level.
++    // that learns too plays about level. This holds for the shooter without
++    // random choices: the default one gives the opponent little to learn, see
++    // `a_learning_opponent_gains_less_from_the_mixed_shooter`.
++    let mixing = Mixing::parse("fixed").unwrap();
++    let (fixed_off, fixed_on) = (LearnConfig { mixing, ..LearnConfig::OFF }, LearnConfig { mixing, ..LearnConfig::ON });
+     let (mut off_wins, mut on_wins, mut games) = (0.0, 0.0, 0.0);
+     for series in 0..12 {
+-        let off = play_series("learner", 5, series, 40, LearnConfig::OFF).unwrap();
+-        let on = play_series("learner", 5, series, 40, LearnConfig::ON).unwrap();
++        let off = play_series_against("learner", 5, series, 40, fixed_off, fixed_on).unwrap();
++        let on = play_series_against("learner", 5, series, 40, fixed_on, fixed_on).unwrap();
+         off_wins += off.wins[20..].iter().sum::<f64>();
+         on_wins += on.wins[20..].iter().sum::<f64>();
+         games += 20.0;
+diff --git a/tests/mixing.rs b/tests/mixing.rs
+new file mode 100644
+index 0000000..716b21a
+--- /dev/null
++++ b/tests/mixing.rs
+@@ -0,0 +1,151 @@
++//! The random choices of the default shooter: a new order in every game, the
++//! same order for the same seed. The measurements are in `battleship mixing`.
++
++use battleship::arena::{play_solo, play_solo_traced};
++use battleship::bench::{self, SeedSet};
++use battleship::engine::{Cell, Fleet, Outcome, FLEET, SIZE};
++use battleship::learnbench::run;
++use battleship::learner::LearnConfig;
++use battleship::strategy::{by_name, Density, Knowledge, Mixing, Rule, Shooter, DEFAULT, STRATEGIES};
++use rand::rngs::StdRng;
++use rand::SeedableRng;
++use std::collections::HashSet;
++
++fn default(seed: u64) -> Box<dyn Shooter> {
++    by_name(DEFAULT, seed).unwrap()
++}
++
++fn fleet(seed: u64) -> Fleet {
++    Fleet::random(&mut StdRng::seed_from_u64(seed))
++}
++
++/// Uneven weights: ships of this opponent lean to the first rows.
++fn weights() -> [Vec<f64>; 5] {
++    FLEET.map(|kind| {
++        let n = 2 * SIZE * (SIZE + 1 - kind.len());
++        (0..n).map(|i| 1.5 - i as f64 / n as f64).collect()
++    })
++}
++
++/// The first `n` shots when every shot misses.
++fn opening(shooter: &mut dyn Shooter, n: usize) -> Vec<Cell> {
++    let mut knowledge = Knowledge::new();
++    (0..n)
++        .map(|_| {
++            let cell = shooter.next_shot(&knowledge);
++            knowledge.record(cell, Outcome::Miss).unwrap();
++            cell
++        })
++        .collect()
++}
++
++#[test]
++fn the_default_is_the_mixed_shooter_and_the_old_one_stays() {
++    assert_eq!(DEFAULT, "density-mixed");
++    assert!(STRATEGIES.iter().any(|e| e.name == "density"));
++    for seed in 0..50 {
++        let mixed = play_solo_traced(&mut Density::new().mixed(Mixing::DEFAULT, seed), fleet(seed)).1;
++        assert_eq!(play_solo_traced(default(seed).as_mut(), fleet(seed)).1, mixed);
++        // `density` has no random choice, and the rule `Fixed` is the same shooter.
++        let old = play_solo_traced(by_name("density", seed).unwrap().as_mut(), fleet(seed)).1;
++        assert_eq!(play_solo_traced(by_name("density", seed + 1).unwrap().as_mut(), fleet(seed)).1, old);
++        let fixed = Mixing::parse("fixed").unwrap();
++        assert_eq!(play_solo_traced(&mut Density::new().mixed(fixed, seed), fleet(seed)).1, old);
++    }
++}
++
++#[test]
++fn other_seeds_give_other_openings_and_one_seed_repeats() {
++    for weighted in [false, true] {
++        let shooter = |seed| {
++            let plain = if weighted { Density::with_weights(weights()) } else { Density::new() };
++            plain.mixed(Mixing::DEFAULT, seed)
++        };
++        let openings: HashSet<Vec<Cell>> = (0..200).map(|seed| opening(&mut shooter(seed), 5)).collect();
++        assert!(openings.len() > 190, "weighted {weighted}: {} openings of 200", openings.len());
++        for seed in 0..50 {
++            let game = play_solo_traced(&mut shooter(seed), fleet(seed)).1;
++            assert_eq!(play_solo_traced(&mut shooter(seed), fleet(seed)).1, game);
++            // A shooter that did not see the game grow takes the same shot.
++            for n in (0..game.len()).step_by(7) {
++                let knowledge = Knowledge::from_history(&game[..n]).unwrap();
++                assert_eq!(shooter(seed).next_shot(&knowledge), game[n].0, "seed {seed}, shot {n}");
++            }
++        }
++    }
++}
++
++#[test]
++fn the_first_shots_spread_over_many_cells() {
++    let seeds = 4000;
++    let mut first = [0u32; 100];
++    let mut early = [0u32; 100];
++    for seed in 0..seeds {
++        let shots = opening(default(seed).as_mut(), 10);
++        first[shots[0].index()] += 1;
++        shots.iter().for_each(|cell| early[cell.index()] += 1);
++    }
++    let share = |counts: &[u32; 100]| *counts.iter().max().unwrap() as f64 / seeds as f64;
++    let used = |counts: &[u32; 100]| counts.iter().filter(|n| **n > 0).count();
++    println!("first shot: {} cells, at most {:.1}%", used(&first), 100.0 * share(&first));
++    println!("first 10 shots: {} cells, at most {:.1}%", used(&early), 100.0 * share(&early));
++    assert!(share(&first) < 0.08, "{first:?}");
++    assert!(used(&first) >= 20, "{first:?}");
++    // The fixed shooter takes the same 10 cells in every game: a share of 100%.
++    assert!(share(&early) < 0.40, "{early:?}");
++    assert!(used(&early) >= 50, "{early:?}");
++}
++
++#[test]
++fn every_rule_shoots_legal_cells() {
++    let rules = [
++        "default", "fixed", "ties", "share:0.2:0.2", "colour:0.1:0.3", "wavecolour:0.2:0.2:hunt", "noise:0.3:0.1",
++        "wave:0.3:0.3:all:0.5:0.5", "share:1:1",
++    ];
++    for text in rules {
++        let mixing = Mixing::parse(text).unwrap();
++        for seed in 0..60 {
++            assert_eq!(play_solo(&mut Density::new().mixed(mixing, seed), fleet(seed)).illegal, 0, "{text}");
++            let mut weighted = Density::with_weights(weights()).mixed(mixing, seed);
++            assert_eq!(play_solo(&mut weighted, fleet(seed)).illegal, 0, "{text}");
++        }
++    }
++    for text in ["", "best", "noise:x", "noise:2:0", "noise:0.1:0.1:later", "noise:0:0:all:-1", "noise:0:0:all:NaN", "ties:0:0:all:0:0:0"] {
++        assert_eq!(Mixing::parse(text), None, "{text}");
++    }
++}
++
++#[test]
++fn a_found_ship_is_finished_before_the_search_goes_on() {
++    // With an open hit only equal scores are mixed, so every seed goes on
++    // next to the hit, or along the line of two hits.
++    let cell = |text| Cell::parse(text).unwrap();
++    let one = Knowledge::from_history(&[(cell("E5"), Outcome::Hit)]).unwrap();
++    let two = Knowledge::from_history(&[(cell("E5"), Outcome::Hit), (cell("F5"), Outcome::Hit)]).unwrap();
++    for seed in 0..200 {
++        let next = default(seed).next_shot(&one);
++        assert!(cell("E5").neighbors().any(|n| n == next), "{next}");
++        let next = default(seed).next_shot(&two);
++        assert!([cell("D5"), cell("G5")].contains(&next), "{next}");
++    }
++}
++
++#[test]
++fn the_random_choices_cost_little_on_uniform_layouts() {
++    let old = bench::run("density", SeedSet::A, 10_000, 2).unwrap();
++    let new = bench::run(DEFAULT, SeedSet::A, 10_000, 2).unwrap();
++    let (mean, se) = bench::paired_difference(&old.shots, &new.shots);
++    assert!(mean < 0.2 + 3.0 * se, "{mean} +- {se}");
++}
++
++#[test]
++fn a_learning_opponent_gains_less_from_the_mixed_shooter() {
++    let shots = |mixing: Mixing| {
++        let config = LearnConfig { mixing, ..LearnConfig::ON };
++        let pairs = run("learner", 5, 24, 50, config, 2).unwrap();
++        pairs.iter().map(|(_, on)| on.bot_shots.iter().sum::<usize>()).sum::<usize>() as f64 / (24.0 * 50.0)
++    };
++    let fixed = Mixing { rule: Rule::Fixed, border: 0.0, ..Mixing::DEFAULT };
++    let (old, new) = (shots(fixed), shots(Mixing::DEFAULT));
++    assert!(new < old - 2.5, "{new} against {old}");
++}
+diff --git a/tests/placement.rs b/tests/placement.rs
+index 8f1cba9..e6ffd16 100644
+--- a/tests/placement.rs
++++ b/tests/placement.rs
+@@ -7,7 +7,7 @@ use battleship::learnbench::{decide, mean_se, play_series};
+ use battleship::learner::{LearnConfig, Learner};
+ use battleship::memory::Memory;
+ use battleship::opponent::{Opponent, KINDS};
+-use battleship::strategy::{Knowledge, Shooter};
++use battleship::strategy::{Knowledge, Mixing, Shooter};
+ use rand::rngs::StdRng;
+ use rand::seq::SliceRandom;
+ use rand::{Rng, SeedableRng};
+@@ -147,6 +147,37 @@ fn every_placed_fleet_is_legal() {
+     }
+ }
+ 
++/// The test `against_a_scanner_the_ships_lie_late_in_its_order` over 400
++/// scanners, with the fixed and with the default shooter.
++/// `cargo test --release --test placement scanner_numbers -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn scanner_numbers() {
++    for text in ["fixed", "default"] {
++        let config = LearnConfig { mixing: Mixing::parse(text).unwrap(), ..LearnConfig::ON };
++        let rows = parallel(400, |p| {
++            let personality = p as u64;
++            let opponent = Opponent::new("scanner", personality).unwrap();
++            let mut seen = 0.0;
++            let learner = after("scanner", personality, 30, config, |_, l| seen = pattern(&l.memory));
++            let met = |fleet: &Fleet| -> usize {
++                let at = |mask: u128| opponent.search_plan().iter().position(|c| mask & c.bit() != 0).unwrap();
++                fleet.placements().iter().map(|p| at(p.mask().unwrap())).sum()
++            };
++            let mut rng = StdRng::seed_from_u64(personality);
++            let (mut a, mut b) = (0, 0);
++            for _ in 0..200 {
++                a += met(&learner.place(&mut rng));
++                b += met(&Fleet::random(&mut rng));
++            }
++            ((a as f64 - b as f64) / 1000.0, seen)
++        });
++        let gains: Vec<f64> = rows.iter().map(|r| r.0).collect();
++        let (m, se) = mean_se(&gains);
++        println!("{text}: ships met later by: first 20 scanners {:.3}, all 400 {m:.3} +-{se:.3}, min {:.2}, pattern {:.0}", mean_se(&gains[..20]).0, gains.iter().fold(9.0f64, |a, b| a.min(*b)), mean_se(&rows.iter().map(|r| r.1).collect::<Vec<_>>()).0);
++    }
++}
++
+ /// Asserts that this learner places like a bot without a memory, and leaves
+ /// the random numbers at the same point.
+ fn assert_places_as_before(learner: &Learner) {
+diff --git a/tests/play.rs b/tests/play.rs
+index e2737ed..f31d835 100644
+--- a/tests/play.rs
++++ b/tests/play.rs
+@@ -392,8 +392,8 @@ fn shots_to_sink(bot: &mut Bot, target: &Fleet) -> usize {
+ fn the_bot_of_a_game_uses_what_it_remembers_of_the_opponent() {
+     use battleship::memory::Memory;
+     use battleship::ui::play::learning_bot;
+-    // With nothing remembered it plays as the default bot.
+-    let mut plain = bot(1);
++    // With nothing remembered it plays as the default bot with the same seed.
++    let mut plain = bot(rand::RngCore::next_u64(&mut StdRng::seed_from_u64(1)));
+     let mut fresh = learning_bot(&Memory::new(), true, &mut StdRng::seed_from_u64(1));
+     assert_eq!(fresh.next_shot(), plain.next_shot());
+     // A person who laid the same fleet in 20 games is found much sooner.

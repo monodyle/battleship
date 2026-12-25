@@ -1,0 +1,32 @@
+Benchmark: 10000 games, seed set B, 4 threads
+Every strategy shoots at the same 10000 hidden fleets.
+
+random: 0.3 s
+hunt: 0.1 s
+hunt-parity: 0.1 s
+Strength: shots to sink the whole fleet (lower is better)
+strategy      games    mean   +-se  median    p95  worst 5%   max  illegal
+random        10000   95.37   0.05      97    100    100.00   100        0
+hunt          10000   65.95   0.13      66     88     91.84   100        0
+hunt-parity   10000   61.16   0.09      62     73     74.93    80        0
+  p95: at least 95% of the games took this many shots or fewer. worst 5%: mean of the slowest 5% of the games.
+
+Same boards, game by game, against random: mean difference in shots
+hunt         -29.423 +-0.138 (z = -213.4)
+hunt-parity  -34.209 +-0.100 (z = -341.0)
+
+Win rate in full games (row against column, own random fleet each, first move in turn)
+                 random        hunt hunt-parity
+random                -        1.6%        0.1%
+hunt              98.4%           -       39.5%
+hunt-parity      100.0%       60.2%           -
+  standard error of a win rate: at most 0.5 points
+
+Speed: time for one move in milliseconds (target: p95 under 100 in every phase)
+strategy    | shots 1-15                 | shots 16-40                | shots 41+
+            |   median      p95      max |   median      p95      max |   median      p95      max
+random      |   0.0011   0.0014   0.4828 |   0.0011   0.0013   0.4634 |   0.0007   0.0011   0.3235
+hunt        |   0.0001   0.0012   0.1335 |   0.0001   0.0012   0.6473 |   0.0007   0.0011   0.5986
+hunt-parity |   0.0001   0.0009   0.7082 |   0.0001   0.0009   1.7465 |   0.0002   0.0009   1.1194
+
+Shots of each game written to logs/b1.csv

@@ -1,0 +1,490 @@
+diff --git a/src/cli/learn.rs b/src/cli/learn.rs
+index f09744a..4d74a1d 100644
+--- a/src/cli/learn.rs
++++ b/src/cli/learn.rs
+@@ -25,9 +25,15 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+         None => KINDS.iter().map(|k| k.name.to_string()).collect(),
+     };
+     let mut with = LearnConfig::ON;
+-    with.keep = args.take("keep", with.keep)?;
++    if let Some(both) = number(&mut args, "keep")? {
++        (with.keep, with.keep_layouts) = (both, both);
++    }
++    with.keep = args.take("keep-shots", with.keep)?;
++    with.keep_layouts = args.take("keep-layouts", with.keep_layouts)?;
++    with.keep_older = args.take("keep-older", with.keep_older)?;
+     with.change = args.take("change", with.change)?;
+-    let versus: Option<f64> = args.take_text("versus-change")?.map(|v| v.parse().map_err(|_| format!("--versus-change: cannot read {v:?}"))).transpose()?;
++    let versus_change = number(&mut args, "versus-change")?;
++    let versus_keep = number(&mut args, "versus-keep")?;
+     let block: usize = args.take("blocks", 0)?;
+     if args.take_flag("no-layouts")? {
+         with.use_layouts = false;
+@@ -48,10 +54,10 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+     if with.hiding.draws == 0 || !with.hiding.gate.is_finite() || !(0.0..=100.0).contains(&with.hiding.jitter) {
+         return Err("--draws must be at least 1, --gate a finite number, and --jitter from 0 to 100".to_string());
+     }
+-    if !(0.0..=1.0).contains(&with.keep) {
+-        return Err("--keep must be a number from 0 to 1".to_string());
++    if [with.keep, with.keep_layouts, with.keep_older, versus_keep.unwrap_or(1.0)].iter().any(|k| !(0.0..=1.0).contains(k)) {
++        return Err("--keep, --keep-shots, --keep-layouts, --keep-older and --versus-keep must be numbers from 0 to 1".to_string());
+     }
+-    if !(0.0..=0.5).contains(&with.change) || versus.is_some_and(|c| !(0.0..=0.5).contains(&c)) {
++    if !(0.0..=0.5).contains(&with.change) || versus_change.is_some_and(|c| !(0.0..=0.5).contains(&c)) {
+         return Err("--change and --versus-change must be numbers from 0 to 0.5".to_string());
+     }
+     if names.iter().any(|n| n == "switcher") && games <= SWITCH_AT {
+@@ -67,6 +73,14 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+         }
+     }
+ 
++    // The bot to compare with: the same but for the settings after `--versus-`.
++    let versus = (versus_change.is_some() || versus_keep.is_some()).then(|| LearnConfig {
++        change: versus_change.unwrap_or(with.change),
++        keep_layouts: versus_keep.unwrap_or(with.keep_layouts),
++        // Before turn 008 all layouts faded alike.
++        keep_older: if versus_keep.is_some() { 1.0 } else { with.keep_older },
++        ..with
++    });
+     println!("Learning benchmark: {series} series of {games} games per opponent, seed set {set}");
+     println!("Each series is played twice from the same seeds: without and with the memory.");
+     println!("Gain = without - with for shots of the bot (positive: the bot sinks the fleet sooner),");
+@@ -81,8 +95,7 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+         let mut before = Vec::new();
+         let pairs: Vec<(SeriesResult, SeriesResult)> = match versus {
+             None => run_arms(name, base_seed, series, games, [off, with], threads).expect("the name was checked").into_iter().map(|[a, b]| (a, b)).collect(),
+-            Some(change) => {
+-                let old = LearnConfig { change, ..with };
++            Some(old) => {
+                 let arms = run_arms(name, base_seed, series, games, [off, old, with], threads).expect("the name was checked");
+                 arms.into_iter().map(|[a, old, b]| { before.push((a.clone(), old)); (a, b) }).collect()
+             }
+@@ -100,20 +113,28 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+         println!("{:<11} {}", name, summary(pairs, half, games));
+     }
+     let blocks: Vec<(usize, usize)> = if block == 0 { Vec::new() } else { (0..games).step_by(block).map(|from| (from, (from + block).min(games))).collect() };
+-    if let Some(change) = versus {
+-        println!("\nGain in bot shots: before (--change {change}) -> after (--change {}).", with.change);
++    if let Some(old) = versus {
++        let settings = |c: &LearnConfig| format!("--change {} --keep-layouts {} --keep-older {}", c.change, c.keep_layouts, c.keep_older);
++        println!("\nGain in bot shots: before ({}) -> after ({}).", settings(&old), settings(&with));
+         println!("The difference is taken series by series (same seeds); its error is over the series.");
+         for (name, pairs, before) in &rows {
+             for &(from, to) in [(0, games), (half, games)].iter().chain(&blocks) {
+                 let (was, is) = (gains(before, from, to), gains(pairs, from, to));
+-                let (diff, se) = mean_se(&is.iter().zip(&was).map(|(a, b)| a - b).collect::<Vec<_>>());
+-                let z = if se > 0.0 { diff / se } else { 0.0 };
+-                println!(
+-                    "{:<11} games {:>3} to {:>3} {:>+8.3} -> {:>+8.3}  difference {:>+7.3} +-{:<6.3} z {:>+6.1}",
+-                    name, from + 1, to, mean_se(&was).0 + 0.0, mean_se(&is).0 + 0.0, diff + 0.0, se, z + 0.0
+-                );
++                println!("{name:<11} games {:>3} to {to:>3} {}", from + 1, difference(&was, &is));
+             }
+         }
++        // The three steady tastes in one number, one value per series.
++        let tastes: Vec<_> = rows.iter().filter(|(name, ..)| ["edges", "centre", "corner"].contains(&name.as_str())).collect();
++        if tastes.len() == 3 {
++            let mean = |kinds: [Vec<f64>; 3]| -> Vec<f64> { (0..series).map(|s| kinds.iter().map(|k| k[s]).sum::<f64>() / 3.0).collect() };
++            let was = mean([0, 1, 2].map(|k| gains(&tastes[k].2, 0, games)));
++            let is = mean([0, 1, 2].map(|k| gains(&tastes[k].1, 0, games)));
++            println!("mean of edges, centre, corner {}", difference(&was, &is));
++        }
++        println!("\nGain in opponent shots, whole series: before -> after.");
++        for (name, pairs, before) in &rows {
++            println!("{name:<11} {}", difference(&opponent_gains(before), &opponent_gains(pairs)));
++        }
+     } else if block > 0 {
+         println!("\nGain in bot shots in blocks of {block} games.");
+         for (name, pairs, _) in &rows {
+@@ -126,6 +147,24 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+     Ok(())
+ }
+ 
++/// An optional number from the command line.
++fn number(args: &mut Args, name: &str) -> Result<Option<f64>, String> {
++    args.take_text(name)?.map(|v| v.parse().map_err(|_| format!("--{name}: cannot read {v:?}"))).transpose()
++}
++
++/// Two versions of the bot, compared series by series.
++fn difference(was: &[f64], is: &[f64]) -> String {
++    let (diff, se) = mean_se(&is.iter().zip(was).map(|(a, b)| a - b).collect::<Vec<_>>());
++    let z = if se > 0.0 { diff / se } else { 0.0 };
++    format!("{:>+8.3} -> {:>+8.3}  difference {:>+7.3} +-{:<6.3} z {:>+6.1}", mean_se(was).0 + 0.0, mean_se(is).0 + 0.0, diff + 0.0, se, z + 0.0)
++}
++
++/// The gain in opponent shots per game, for each series.
++fn opponent_gains(pairs: &[(SeriesResult, SeriesResult)]) -> Vec<f64> {
++    let mean = |r: &SeriesResult| r.opponent_shots.iter().sum::<usize>() as f64 / r.opponent_shots.len() as f64;
++    pairs.iter().map(|(off, on)| mean(on) - mean(off)).collect()
++}
++
+ /// The gain in bot shots per game over some games, for each series.
+ fn gains(pairs: &[(SeriesResult, SeriesResult)], from: usize, to: usize) -> Vec<f64> {
+     let sum = |r: &SeriesResult| r.bot_shots[from..to].iter().sum::<usize>() as f64;
+diff --git a/src/cli/mod.rs b/src/cli/mod.rs
+index 885b9b0..ec21cb9 100644
+--- a/src/cli/mod.rs
++++ b/src/cli/mod.rs
+@@ -38,10 +38,14 @@ Commands:
+   learn     Series of games against opponents with habits: what the memory is worth
+             --series N (default 200)  --games N per series (default 50)  --set A|B
+             --opponents a,b,c (default all)  --threads N
+-            --keep X (share of old counts kept per game, default 0.98)
++            --keep-layouts X / --keep-shots X (share of what is known of the opponent's
++                    layouts and shots that is kept per game, default 1 and 0.98)  --keep X (both)
++            --keep-older X (the same for layouts before the last 100 only, default 0.98)
+             --change X (chance per game that the opponent changes the placing habit, default 0.05)
+             --blocks N (also print the gain in bot shots per N games)
+             --versus-change X (also compare with another --change; 0 = as before turn 007)
++            --versus-keep X (also compare with another --keep-layouts, with --keep-older 1;
++                    0.98 = as before turn 008)
+             --no-layouts / --no-shots (switch one use of the memory off)
+             --draws N  --score cells|ships|last|replay|replay-any  --jitter X  --gate X
+                     (how the bot places its ships, see src/hiding.rs)
+diff --git a/src/learner.rs b/src/learner.rs
+index 27ec1ce..bcc967c 100644
+--- a/src/learner.rs
++++ b/src/learner.rs
+@@ -17,11 +17,16 @@ pub struct LearnConfig {
+     pub use_shots: bool,
+     /// How a layout is chosen from the remembered search.
+     pub hiding: Hiding,
+-    /// How much of the old counts is kept when a new game is recorded
+-    /// (1 = never forget).
++    /// How much of what is known of the opponent's shots is kept when a new
++    /// game is recorded (1 = never forget).
+     pub keep: f64,
++    /// The same for all layouts of the opponent.
++    pub keep_layouts: f64,
++    /// The same for the layouts that are no longer among the recent ones: the
++    /// test for a change cannot take those out one by one.
++    pub keep_older: f64,
+     /// The chance per game that the opponent changes the placing habit
+-    /// (0 = old layouts lose their say only by `keep`).
++    /// (0 = old layouts lose their say only by fading).
+     pub change: f64,
+     /// The random choices of the shooter, with and without a memory.
+     pub mixing: Mixing,
+@@ -29,10 +34,18 @@ pub struct LearnConfig {
+ 
+ impl LearnConfig {
+     /// A bot that records but does not use what it recorded.
+-    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0, change: 0.0, mixing: Mixing::DEFAULT };
+-    /// The settings the bot plays with. It forgets 2% per game: after a change
+-    /// of habits the old layouts then lose their say sooner.
+-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98, change: CHANGE, mixing: Mixing::DEFAULT };
++    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0, keep_layouts: 1.0, keep_older: 1.0, change: 0.0, mixing: Mixing::DEFAULT };
++    /// The settings the bot plays with. What it knows of the opponent's shots
++    /// fades by 2% per game. The recent layouts do not fade: the test for a
++    /// change drops those of an old habit, and for a steady habit each one
++    /// helps. Older layouts fade by 2% per game.
++    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98, keep_layouts: 1.0, keep_older: 0.98, change: CHANGE, mixing: Mixing::DEFAULT };
++
++    /// Fades the layouts in a memory. Call it before recording a new one.
++    pub fn fade_layouts(&self, memory: &mut Memory) {
++        memory.fade_layouts(self.keep_layouts);
++        memory.fade_older_layouts(self.keep_older);
++    }
+ }
+ 
+ pub struct Learner {
+@@ -67,7 +80,8 @@ impl Learner {
+     /// Records a finished game: the layout of the opponent, shown at the
+     /// end, and the shots the opponent fired at the bot.
+     pub fn observe(&mut self, opponent_fleet: &Fleet, opponent_shots: &[(Cell, Outcome)]) {
+-        self.memory.fade(self.config.keep);
++        self.config.fade_layouts(&mut self.memory);
++        self.memory.fade_shots(self.config.keep);
+         self.memory.record_layout(opponent_fleet);
+         self.memory.record_shots(opponent_shots);
+     }
+diff --git a/src/memory.rs b/src/memory.rs
+index 2ace1ba..2cbf5c3 100644
+--- a/src/memory.rs
++++ b/src/memory.rs
+@@ -14,8 +14,8 @@ use std::path::Path;
+ pub type Spot = (Cell, Orientation);
+ 
+ /// How many of the last layouts are kept one by one. A change of habit can be
+-/// seen as long as it lies among them. After 100 games the ones before it have
+-/// faded to an eighth (with 2% per game), so they can do little harm.
++/// seen as long as it lies among them. Layouts that left the window fade, so
++/// those of an old habit lose their say after that too.
+ pub const RECENT: usize = 100;
+ 
+ /// One of the last layouts of the opponent.
+@@ -137,6 +137,20 @@ impl Memory {
+         self.recent.retain(|game| game.weight > 1e-6);
+     }
+ 
++    /// Fades only the layouts that are no longer among the `recent` ones. A
++    /// change of habit before those cannot be seen any more, so what is left
++    /// of an old habit must lose its say by itself.
++    pub fn fade_older_layouts(&mut self, keep: f64) {
++        let keep = keep.clamp(0.0, 1.0);
++        let recent = std::mem::take(&mut self.recent);
++        self.fade_layouts(keep);
++        // The counts include the recent layouts: give back what those lost.
++        for game in &recent {
++            self.count(game.cells, game.spots, (1.0 - keep) * game.weight);
++        }
++        self.recent = recent;
++    }
++
+     /// Fades what is known of the opponent's shots only.
+     pub fn fade_shots(&mut self, keep: f64) {
+         let keep = keep.clamp(0.0, 1.0);
+@@ -153,10 +167,6 @@ impl Memory {
+             (ship.origin, ship.orientation)
+         });
+         self.record(fleet.occupied(), Some(spots));
+-        self.full_layouts += 1.0;
+-        for (map, spot) in self.spots.iter_mut().zip(spots) {
+-            *map.entry(spot).or_insert(0.0) += 1.0;
+-        }
+     }
+ 
+     /// Records the 17 ship cells of the opponent when only they are known:
+@@ -173,16 +183,27 @@ impl Memory {
+     }
+ 
+     fn record(&mut self, cells: u128, spots: Option<[Spot; 5]>) {
+-        self.layouts += 1.0;
+-        for cell in Cell::all().filter(|c| cells & c.bit() != 0) {
+-            self.ship_cells[cell.index()] += 1.0;
+-        }
++        self.count(cells, spots, 1.0);
+         self.recent.push(Recent { weight: 1.0, cells, spots });
+         if self.recent.len() > RECENT {
+             self.recent.remove(0);
+         }
+     }
+ 
++    /// Adds a layout to the counts, as `weight` games.
++    fn count(&mut self, cells: u128, spots: Option<[Spot; 5]>, weight: f64) {
++        self.layouts += weight;
++        for cell in Cell::all().filter(|c| cells & c.bit() != 0) {
++            self.ship_cells[cell.index()] += weight;
++        }
++        if let Some(spots) = spots {
++            self.full_layouts += weight;
++            for (map, spot) in self.spots.iter_mut().zip(spots) {
++                *map.entry(spot).or_insert(0.0) += weight;
++            }
++        }
++    }
++
+     /// Records the shots of the opponent in one game, in order.
+     pub fn record_shots(&mut self, shots: &[(Cell, Outcome)]) {
+         if shots.is_empty() {
+diff --git a/src/ui/play.rs b/src/ui/play.rs
+index 278074f..4dccaf2 100644
+--- a/src/ui/play.rs
++++ b/src/ui/play.rs
+@@ -184,21 +184,19 @@ impl Game {
+         if !matches!(self.turn, Turn::Over { .. }) {
+             return false;
+         }
+-        // Old games count a little less with each new one, as in the
+-        // learner. Each part fades only when a game adds to it.
+-        let keep = LearnConfig::ON.keep;
+-        memory.fade_shots(keep);
++        // Old games fade as in the learner. Each part fades only when a game adds to it.
++        memory.fade_shots(LearnConfig::ON.keep);
+         memory.record_shots(self.bot.incoming());
+         match &self.human {
+             Human::OnScreen { fleet, chosen: true, .. } => {
+-                memory.fade_layouts(keep);
++                LearnConfig::ON.fade_layouts(memory);
+                 memory.record_layout(fleet);
+             }
+             // A fleet the program drew is not a habit of the person.
+             Human::OnScreen { chosen: false, .. } => {}
+             // On paper the bot knows the ship cells only if it sank them all.
+             Human::OnPaper if self.bot.has_won() => {
+-                memory.fade_layouts(keep);
++                LearnConfig::ON.fade_layouts(memory);
+                 memory.record_ship_cells(self.bot.knowledge().hit_mask());
+             }
+             Human::OnPaper => {}
+@@ -228,7 +226,7 @@ impl Game {
+                 ));
+             }
+         }
+-        memory.fade_layouts(LearnConfig::ON.keep);
++        LearnConfig::ON.fade_layouts(memory);
+         memory.record_layout(fleet);
+         Ok(())
+     }
+diff --git a/tests/changes.rs b/tests/changes.rs
+index c384ca3..bbf8027 100644
+--- a/tests/changes.rs
++++ b/tests/changes.rs
+@@ -3,6 +3,7 @@
+ use battleship::engine::layout::placements;
+ use battleship::engine::{Fleet, SIZE};
+ use battleship::habits::{placement_weights_with, trusted_games, CHANGE};
++use battleship::learner::{LearnConfig, Learner};
+ use battleship::memory::{Memory, RECENT};
+ use battleship::opponent::Opponent;
+ use rand::rngs::StdRng;
+@@ -74,6 +75,78 @@ fn log_scores_around_a_change() {
+     }
+ }
+ 
++/// The same look at series of 250 games, in blocks of 25, for several ways to
++/// fade the layouts. `fresh` starts an empty memory at the change: no
++/// player can do that, it shows what the old layouts cost.
++/// Run one pair with `--ignored --nocapture long_edges_to_centre`, and so on.
++fn long_series(first: &str, later: &str, switch: usize) {
++    // How much is kept of all layouts, and of those that left the window.
++    let ways = [("all 0.98", 0.98, 1.0), ("none", 1.0, 1.0), ("older 0.98", 1.0, 0.98), ("older 0.95", 1.0, 0.95), ("older 0.9", 1.0, 0.9), ("fresh", 1.0, 1.0)];
++    let series = 48;
++    println!("{first} to {later} at game {}: mean log score +-se by the last game of each block; then the games trusted at the end", switch + 1);
++    println!("{:<11}{}", "fades", (1..=10).map(|b| format!("{:>13}", 25 * b)).collect::<String>());
++    for (name, all, older) in ways {
++        let one = |s: u64| {
++            let mut rng = StdRng::seed_from_u64(88_000 + s);
++            let (a, b) = (Opponent::new(first, s).unwrap(), Opponent::new(later, s).unwrap());
++            let mut memory = Memory::new();
++            let mut scores = [0.0; 10];
++            for game in 0..250 {
++                if game == switch && name == "fresh" {
++                    memory = Memory::new();
++                }
++                let fleet = if game < switch { &a } else { &b }.place(0, &mut rng);
++                scores[game / 25] += log_score(&memory, CHANGE, &fleet) / 25.0;
++                memory.fade_layouts(all);
++                memory.fade_older_layouts(older);
++                memory.record_layout(&fleet);
++            }
++            (scores, trusted_games(&memory, CHANGE))
++        };
++        let one = &one;
++        let results: Vec<([f64; 10], f64)> = std::thread::scope(|scope| {
++            let threads: Vec<_> = (0..2).map(|t| scope.spawn(move || (t..series).step_by(2).map(one).collect::<Vec<_>>())).collect();
++            threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
++        });
++        let blocks: String = (0..10)
++            .map(|b| battleship::learnbench::mean_se(&results.iter().map(|r| r.0[b]).collect::<Vec<_>>()))
++            .map(|(mean, se)| format!("{mean:>+7.3}+-{se:<4.3}").replace("+-0.", "+-."))
++            .map(|cell| format!("{cell:>13}"))
++            .collect();
++        println!("{name:<11}{blocks}  {:.0}", results.iter().map(|r| r.1).sum::<f64>() / series as f64);
++    }
++}
++
++#[test]
++#[ignore = "a measurement"]
++fn long_edges_to_centre() {
++    long_series("edges", "centre", 25);
++}
++
++#[test]
++#[ignore = "a measurement"]
++fn long_centre_to_edges() {
++    long_series("centre", "edges", 25);
++}
++
++#[test]
++#[ignore = "a measurement"]
++fn long_corner_to_edges_late() {
++    long_series("corner", "edges", 75);
++}
++
++#[test]
++#[ignore = "a measurement"]
++fn long_steady_edges() {
++    long_series("edges", "edges", 25);
++}
++
++#[test]
++#[ignore = "a measurement"]
++fn long_steady_corner() {
++    long_series("corner", "corner", 25);
++}
++
+ /// A memory of 25 games with the first habit and `later` games with the
+ /// second, faded as in play.
+ fn changed_memory(first: &str, second: &str, personality: u64, later: usize) -> Memory {
+@@ -81,7 +154,7 @@ fn changed_memory(first: &str, second: &str, personality: u64, later: usize) ->
+     let (a, b) = (Opponent::new(first, personality).unwrap(), Opponent::new(second, personality).unwrap());
+     let mut memory = Memory::new();
+     for game in 0..25 + later {
+-        memory.fade(0.98);
++        LearnConfig::ON.fade_layouts(&mut memory);
+         memory.record_layout(&if game < 25 { &a } else { &b }.place(0, &mut rng));
+     }
+     memory
+@@ -147,7 +220,7 @@ fn an_old_memory_goes_on_with_new_games() {
+     let opponent = Opponent::new("centre", 3).unwrap();
+     let mut rng = StdRng::seed_from_u64(3);
+     for _ in 0..25 {
+-        memory.fade(0.98);
++        LearnConfig::ON.fade_layouts(&mut memory);
+         memory.record_layout(&opponent.place(0, &mut rng));
+         assert_eq!(Memory::from_text(&memory.to_text()).unwrap(), memory);
+     }
+@@ -167,6 +240,44 @@ fn the_window_of_single_layouts_has_an_end() {
+     assert!(placement_weights_with(&memory, CHANGE).is_some());
+ }
+ 
++#[test]
++fn only_the_layouts_that_left_the_window_fade() {
++    let opponent = Opponent::new("edges", 1).unwrap();
++    let mut rng = StdRng::seed_from_u64(1);
++    let mut learner = Learner::new(Memory::new(), LearnConfig::ON);
++    let mut older = 0.0;
++    for game in 0..RECENT + 60 {
++        learner.observe(&opponent.place(0, &mut rng), &[]);
++        // From here on each game pushes one out of the window. It fades from
++        // the next game on.
++        if game >= RECENT {
++            older = older * LearnConfig::ON.keep_older + 1.0;
++        }
++        let memory = &learner.memory;
++        let recent = (game + 1).min(RECENT) as f64;
++        assert!(memory.recent().iter().all(|g| g.weight == 1.0));
++        assert!((memory.layouts() - recent - older).abs() < 1e-6, "game {game}: {}", memory.layouts());
++        assert!((memory.full_layouts() - memory.layouts()).abs() < 1e-6);
++    }
++    // The counts still agree with each other: the file loads.
++    assert_eq!(Memory::from_text(&learner.memory.to_text()).unwrap(), learner.memory);
++}
++
++#[test]
++fn a_faded_file_from_before_goes_on_without_fading_in_the_window() {
++    // A version 2 file with faded single layouts, and the same as version 1.
++    let mut before = changed_memory("edges", "edges", 5, 0);
++    before.fade(0.8);
++    for text in [before.to_text(), version_1(&before)] {
++        let mut learner = Learner::new(Memory::from_text(&text).unwrap(), LearnConfig::ON);
++        let window: f64 = learner.memory.recent().iter().map(|g| g.weight).sum();
++        let rest = learner.memory.layouts() - window;
++        learner.observe(&Opponent::new("edges", 5).unwrap().place(0, &mut StdRng::seed_from_u64(5)), &[]);
++        assert!((learner.memory.layouts() - (window + 1.0 + rest * LearnConfig::ON.keep_older)).abs() < 1e-6);
++        assert_eq!(Memory::from_text(&learner.memory.to_text()).unwrap(), learner.memory);
++    }
++}
++
+ /// The time to make the weights with a full window, the slowest case:
+ /// `cargo test --release --test changes speed -- --ignored --nocapture`.
+ #[test]
+diff --git a/tests/play.rs b/tests/play.rs
+index 9f93446..32a1237 100644
+--- a/tests/play.rs
++++ b/tests/play.rs
+@@ -566,9 +566,11 @@ fn each_part_of_the_memory_fades_only_when_a_game_adds_to_it() {
+         (done, memory)
+     };
+     let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+-    // The person's own fleet: both parts fade once and grow by one game.
++    // The person's own fleet: both parts fade once, as in the learning
++    // benchmark, and grow by one game.
++    let layouts = 1.0 + battleship::learner::LearnConfig::ON.keep_layouts;
+     let (done, memory) = play(true, true);
+-    assert!(done && close(memory.layouts(), 1.98) && close(memory.shot_games(), 1.98), "{}", memory.summary());
++    assert!(done && close(memory.layouts(), layouts) && close(memory.shot_games(), 1.98), "{}", memory.summary());
+     // A fleet the program drew: the layouts neither fade nor grow.
+     let (done, memory) = play(false, true);
+     assert!(done && close(memory.layouts(), 1.0) && close(memory.shot_games(), 1.98), "{}", memory.summary());

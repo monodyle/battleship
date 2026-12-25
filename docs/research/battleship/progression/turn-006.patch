@@ -1,0 +1,1002 @@
+diff --git a/src/cli/mod.rs b/src/cli/mod.rs
+index 92633d9..5648e2d 100644
+--- a/src/cli/mod.rs
++++ b/src/cli/mod.rs
+@@ -7,6 +7,7 @@ mod heatmap;
+ mod learn;
+ mod mixing;
+ mod play;
++mod playout;
+ 
+ pub use args::Args;
+ 
+@@ -47,6 +48,11 @@ Commands:
+             --rules RULE,RULE,... (default ties,default)  with RULE = default, or name:first:last:hunt|all:border:map
+                     (names: fixed ties share colour wavecolour noise wave, see src/strategy/mixing.rs)
+             --games N (default 40000)  --series N (default 60)  --set A|B  --threads N
++  playout   Compare settings of the strategy `playout` with `density`
++            --settings S,S,... with S = default, or changes to it like top=4:margin=2:when=hunt
++                    (names: top hit exact layouts first drop margin from work when=all|hunt|finish|exact,
++                     see src/strategy/playout.rs)
++            --games N (default 1000)  --skip N (start at game N)  --set A|B  --threads N
+   opponents   List the simulated opponents
+   strategies  List the strategies
+   heatmap   How often each cell holds a ship in a random layout
+@@ -68,6 +74,7 @@ pub fn run(raw: &[String]) -> i32 {
+         "play" => play::run(args),
+         "learn" => learn::run_command(args),
+         "mixing" => mixing::run_command(args),
++        "playout" => playout::run(args),
+         "opponents" => {
+             for k in crate::opponent::KINDS {
+                 println!("{:<11} {}", k.name, k.about);
+diff --git a/src/cli/playout.rs b/src/cli/playout.rs
+new file mode 100644
+index 0000000..4ed6664
+--- /dev/null
++++ b/src/cli/playout.rs
+@@ -0,0 +1,123 @@
++use super::Args;
++use crate::arena::play_solo_traced;
++use crate::bench::{paired_difference, speed, SeedSet, PHASES};
++use crate::engine::{Cell, Outcome, FLEET};
++use crate::strategy::{shots_saved, Density, Knowledge, Playout, PlayoutSettings, Shooter};
++use std::sync::atomic::{AtomicUsize, Ordering};
++use std::time::Instant;
++
++/// What is counted by phase: hunting (no hit open) or finishing, and the
++/// shot number as in the benchmark.
++const PARTS: usize = 2 * PHASES.len();
++
++/// The moves of one game against the choices of `density`.
++#[derive(Copy, Clone, Default)]
++struct Judged {
++    moves: [usize; PARTS],
++    /// Moves where `density` picks another cell in the same position.
++    other: [usize; PARTS],
++    /// Shots saved by these moves, by fresh playouts.
++    saved: [f64; PARTS],
++}
++
++/// Compares settings of the playouts with `density` on the same fleets.
++///
++/// The difference of the shot counts is noisy. The column "judged" says the
++/// same with far less noise: the gain of a shooter over `density` is the sum
++/// over its moves of what each saves when `density` plays on (the policy
++/// difference lemma). Each term is estimated on fresh layouts, not on those
++/// that the shooter used for its choice.
++pub fn run(mut args: Args) -> Result<(), String> {
++    let list = args.take_text("settings")?.unwrap_or_else(|| "default".to_string());
++    let games: usize = args.take("games", 300)?;
++    let skip: usize = args.take("skip", 0)?;
++    let judge: usize = args.take("judge", 1_000)?;
++    let set_name = args.take_text("set")?.unwrap_or_else(|| "A".to_string());
++    let set = SeedSet::parse(&set_name).ok_or("--set must be A or B")?;
++    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
++    let threads: usize = args.take("threads", cores)?.max(1);
++    args.finish()?;
++    if games < 2 {
++        return Err("--games must be at least 2".to_string());
++    }
++    let read = |text: &str| PlayoutSettings::parse(text).ok_or(format!("cannot read the settings {text:?}"));
++    let settings = list.split(',').map(|t| Ok((t, read(t)?))).collect::<Result<Vec<_>, String>>()?;
++
++    let density: Vec<usize> =
++        (skip..skip + games).map(|g| play_solo_traced(&mut Density::new(), set.fleet(g)).0.shots).collect();
++    println!("Playouts against density, seed set {set_name}, games {skip} to {}", skip + games - 1);
++    println!("Shots against density: below 0 is better. Judged on {judge} fresh layouts per move with another cell.");
++    for (text, settings) in settings {
++        let start = Instant::now();
++        let next = AtomicUsize::new(0);
++        let mut results: Vec<_> = std::thread::scope(|scope| {
++            let work = || {
++                let mut out = Vec::new();
++                loop {
++                    let g = next.fetch_add(1, Ordering::Relaxed);
++                    if g >= games {
++                        return out;
++                    }
++                    let (record, trace) = play_solo_traced(&mut Playout::new(settings), set.fleet(skip + g));
++                    out.push((g, record, judged(&trace, judge, g as u64)));
++                }
++            };
++            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
++            handles.into_iter().flat_map(|h| h.join().expect("a thread panicked")).collect()
++        });
++        results.sort_by_key(|r| r.0);
++        let shots: Vec<usize> = results.iter().map(|r| r.1.shots).collect();
++        let illegal: usize = results.iter().map(|r| r.1.illegal).sum();
++        let (mean, se) = paired_difference(&density, &shots);
++        let times: Vec<_> = results.iter().flat_map(|r| r.1.move_times.iter().copied()).collect();
++        let (_, p95, max) = speed(&times).expect("moves");
++        let ms = times.iter().map(|t| t.as_secs_f64()).sum::<f64>() * 1e3 / times.len() as f64;
++        let saved: Vec<f64> = results.iter().map(|r| r.2.saved.iter().sum()).collect();
++        let (judged_mean, judged_se) = mean_se(&saved);
++        println!(
++            "\n{text}\n  played {mean:+.3} +-{se:.3}   judged {:+.3} +-{judged_se:.3}   ms per move: mean {ms:.2}, p95 {p95:.1}, max {max:.1}   {:.0} s   illegal {illegal}",
++            -judged_mean,
++            start.elapsed().as_secs_f64()
++        );
++        for (kind, name) in ["hunting", "finishing"].into_iter().enumerate() {
++            print!("  {name:<9}");
++            for (phase, (label, _, _)) in PHASES.iter().enumerate() {
++                let part = kind * PHASES.len() + phase;
++                let sum = |f: &dyn Fn(&Judged) -> f64| results.iter().map(|r| f(&r.2)).sum::<f64>();
++                let moves = sum(&|j| j.moves[part] as f64);
++                let other = sum(&|j| j.other[part] as f64);
++                let saved = sum(&|j| j.saved[part]) / games as f64;
++                print!(" | {label}: {:.1}% other, {:+.3}", 100.0 * other / moves.max(1.0), -saved);
++            }
++            println!();
++        }
++    }
++    Ok(())
++}
++
++fn mean_se(x: &[f64]) -> (f64, f64) {
++    let n = x.len() as f64;
++    let mean = x.iter().sum::<f64>() / n;
++    let var = x.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
++    (mean, (var / n).sqrt())
++}
++
++fn judged(trace: &[(Cell, Outcome)], layouts: usize, game: u64) -> Judged {
++    let mut out = Judged::default();
++    let mut density = Density::new();
++    let mut knowledge = Knowledge::new();
++    for (i, &(cell, outcome)) in trace.iter().enumerate() {
++        let sunk: usize = FLEET.iter().filter(|k| knowledge.is_sunk(**k)).map(|k| k.len()).sum();
++        let finishing = usize::from(knowledge.hit_count() != sunk);
++        let phase = PHASES.iter().position(|p| i < p.2).expect("the last phase has no end");
++        let part = finishing * PHASES.len() + phase;
++        out.moves[part] += 1;
++        let plain = density.next_shot(&knowledge);
++        if plain != cell {
++            out.other[part] += 1;
++            out.saved[part] += shots_saved(&knowledge, plain, cell, layouts, game).0;
++        }
++        knowledge.record(cell, outcome).expect("a real game");
++    }
++    out
++}
+diff --git a/src/strategy/density.rs b/src/strategy/density.rs
+index c6f0d5e..51e6a7c 100644
+--- a/src/strategy/density.rs
++++ b/src/strategy/density.rs
+@@ -115,7 +115,7 @@ impl Density {
+     }
+ 
+     /// The summed weight of the placements over each open cell.
+-    fn scores(&self, knowledge: &Knowledge) -> [f64; CELLS] {
++    pub(super) fn scores(&self, knowledge: &Knowledge) -> [f64; CELLS] {
+         let open_chance = self.open_chance(knowledge);
+         let hits = knowledge.hit_mask();
+         let mut scores = [0.0; CELLS];
+diff --git a/src/strategy/mod.rs b/src/strategy/mod.rs
+index 4c80189..ed062b3 100644
+--- a/src/strategy/mod.rs
++++ b/src/strategy/mod.rs
+@@ -8,6 +8,7 @@ mod density;
+ mod hunt_target;
+ mod knowledge;
+ mod mixing;
++mod playout;
+ mod posterior;
+ mod random;
+ 
+@@ -15,6 +16,7 @@ pub use density::Density;
+ pub use hunt_target::HuntTarget;
+ pub use knowledge::{Knowledge, KnowledgeError};
+ pub use mixing::{Mixing, Rule};
++pub use playout::{shots_saved, Playout, PlayoutSettings};
+ pub use posterior::{some_layout_fits, Posterior};
+ pub use random::RandomShooter;
+ 
+@@ -70,6 +72,11 @@ pub const STRATEGIES: &[Entry] = &[
+         about: "the cell that holds a ship in the most full layouts that fit",
+         build: |_| Box::new(Posterior::new()),
+     },
++    Entry {
++        name: "playout",
++        about: "the cell with the fewest shots to the end when density plays on",
++        build: |_| Box::new(Playout::default()),
++    },
+ ];
+ 
+ /// The strategy of the bot and of the battle helper. On uniform layouts it is
+diff --git a/src/strategy/playout.rs b/src/strategy/playout.rs
+new file mode 100644
+index 0000000..506a000
+--- /dev/null
++++ b/src/strategy/playout.rs
+@@ -0,0 +1,631 @@
++//! Tries the best few cells in playouts: the rest of the game is played out
++//! with `density` on layouts that fit the answers, and the cell with the
++//! fewest shots to the end is taken.
++
++use super::posterior::{fitting_layouts, Layout};
++use super::{Density, Knowledge, Shooter};
++use crate::engine::layout::placements;
++use crate::engine::{Cell, Outcome, ShipKind, CELLS, FLEET, SIZE};
++use std::sync::OnceLock;
++
++/// The settings of [`Playout`].
++#[derive(Copy, Clone, Debug, PartialEq)]
++pub struct PlayoutSettings {
++    /// How many cells are tried, the best by the `density` score.
++    pub top: usize,
++    /// How many more are tried, the best by the share of the drawn layouts.
++    pub hit: usize,
++    /// How many cells are tried when all fitting layouts are played.
++    pub exact: usize,
++    /// The most layouts per move.
++    pub layouts: usize,
++    /// After this many layouts, and each time the number has doubled, the
++    /// cells that are clearly worse than the best one are dropped.
++    pub first: usize,
++    /// Dropped: worse than the best by more than this many standard errors.
++    pub drop: f64,
++    /// The same limit for the cell of `density`. A low limit would let the
++    /// luck of the first layouts pass by the margin.
++    pub keep: f64,
++    /// Another cell than the one of `density` must be better by more than
++    /// this many standard errors of the paired difference.
++    pub margin: f64,
++    /// Use playouts while no hit is open.
++    pub hunting: bool,
++    /// Use playouts while a hit is open.
++    pub finishing: bool,
++    /// Use playouts from this many shots fired on, `density` before.
++    pub from: usize,
++    /// Use playouts only when all fitting layouts are played.
++    pub only_exact: bool,
++    /// No new layouts after this much work in one move, in thousands of shots.
++    pub work: usize,
++}
++
++impl PlayoutSettings {
++    pub const DEFAULT: PlayoutSettings = PlayoutSettings {
++        top: 6,
++        hit: 2,
++        exact: 16,
++        layouts: 2048,
++        first: 256,
++        drop: 1.5,
++        keep: 3.5,
++        margin: 1.5,
++        hunting: true,
++        finishing: true,
++        from: 10,
++        only_exact: false,
++        work: 400,
++    };
++
++    /// Reads changes to the default, like `top=4:margin=2:when=hunt`.
++    /// `default` changes nothing.
++    pub fn parse(text: &str) -> Option<PlayoutSettings> {
++        let mut s = PlayoutSettings::DEFAULT;
++        for part in text.split(':').filter(|p| *p != "default") {
++            let (key, value) = part.split_once('=')?;
++            let whole = || value.parse::<usize>().ok();
++            let number = || value.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0);
++            match key {
++                "top" => s.top = whole()?.max(1),
++                "hit" => s.hit = whole()?,
++                "exact" => s.exact = whole()?.max(1),
++                "layouts" => s.layouts = whole()?.clamp(1, 60_000),
++                "first" => s.first = whole()?.max(2),
++                "drop" => s.drop = number()?,
++                "keep" => s.keep = number()?,
++                "margin" => s.margin = number()?,
++                "from" => s.from = whole()?,
++                "work" => s.work = whole()?,
++                "when" => {
++                    (s.hunting, s.finishing, s.only_exact) = match value {
++                        "all" => (true, true, false),
++                        "hunt" => (true, false, false),
++                        "finish" => (false, true, false),
++                        "exact" => (true, true, true),
++                        _ => return None,
++                    }
++                }
++                _ => return None,
++            }
++        }
++        Some(s)
++    }
++}
++
++/// Shoots the cell from which `density` needs the fewest shots to the end of
++/// the game, on average over layouts that fit the answers.
++///
++/// The candidates are the best cells by the `density` score, and a few by
++/// their share of the layouts. All are tried on the same layouts, so their
++/// luck is shared. When few layouts fit, all of them are played and the means
++/// are exact. Otherwise the choice of `density` stays unless another cell is
++/// better by a margin.
++///
++/// The layouts are drawn with a seed made from the position, and the work is
++/// limited by a count of shots, not by the clock. So the same position always
++/// gives the same shot. If no layout fits the answers, `density` picks.
++pub struct Playout {
++    settings: PlayoutSettings,
++    density: Density,
++}
++
++impl Playout {
++    pub fn new(settings: PlayoutSettings) -> Playout {
++        Playout { settings, density: Density::new() }
++    }
++}
++
++impl Default for Playout {
++    fn default() -> Playout {
++        Playout::new(PlayoutSettings::DEFAULT)
++    }
++}
++
++/// The shots to the end of the game that shooting `b` saves against shooting
++/// `a`, when `density` plays on: mean and standard error over at most
++/// `layouts` layouts. They are not the layouts that [`Playout`] draws, so
++/// this is a fair judge of its choices. Each `salt` draws other layouts.
++pub fn shots_saved(knowledge: &Knowledge, a: Cell, b: Cell, layouts: usize, salt: u64) -> (f64, f64) {
++    let (layouts, all) = fitting_layouts(knowledge, layouts.clamp(1, 60_000), !salt);
++    if a == b || layouts.is_empty() {
++        return (0.0, 0.0);
++    }
++    let mut table = Table::new(knowledge, &layouts);
++    table.play(b, 0..layouts.len());
++    let with_b = table.shots.clone();
++    table.play(a, 0..layouts.len());
++    let (mean, se) = difference(&with_b, &table.shots);
++    (mean, if all { 0.0 } else { se })
++}
++
++impl Shooter for Playout {
++    fn next_shot(&mut self, knowledge: &Knowledge) -> Cell {
++        let s = self.settings;
++        let scores = self.density.scores(knowledge);
++        let mut cells: Vec<Cell> = knowledge.open_cells().collect();
++        // The order of `density`: score, then odd cells, then the first.
++        let odd = |c: &Cell| (c.row() + c.col()) % 2;
++        cells.sort_by(|a, b| {
++            let by_score = scores[b.index()].total_cmp(&scores[a.index()]);
++            by_score.then(odd(b).cmp(&odd(a))).then(a.index().cmp(&b.index()))
++        });
++        let base = cells[0];
++        let sunk: usize = FLEET.iter().filter(|k| knowledge.is_sunk(**k)).map(|k| k.len()).sum();
++        let hunting = knowledge.hit_count() == sunk;
++        if cells.len() == 1 || knowledge.shots_fired() < s.from || !(if hunting { s.hunting } else { s.finishing }) {
++            return base;
++        }
++        let (layouts, all) = fitting_layouts(knowledge, s.layouts, 0);
++        if layouts.is_empty() || (s.only_exact && !all) {
++            return base;
++        }
++
++        let mut share = [0u32; CELLS];
++        for layout in &layouts {
++            for_each_bit(layout.iter().fold(0, |a, m| a | m) & !knowledge.shot_mask(), |c| share[c] += 1);
++        }
++        let mut by_share = cells.clone();
++        by_share.retain(|c| share[c.index()] > 0);
++        by_share.sort_by_key(|c| std::cmp::Reverse(share[c.index()]));
++        let (top, hit) = if all { (1, s.exact) } else { (s.top, s.hit) };
++        let mut tried: Vec<Cell> = cells.iter().copied().take(top).collect();
++        for cell in by_share.into_iter().take(hit) {
++            if !tried.contains(&cell) {
++                tried.push(cell);
++            }
++        }
++        if tried.len() == 1 {
++            return base;
++        }
++
++        // `shots[i]`: the shots to the end from cell `i`, for each layout.
++        let mut table = Table::new(knowledge, &layouts);
++        let mut alive: Vec<usize> = (0..tried.len()).collect();
++        let mut shots: Vec<Vec<u16>> = vec![Vec::with_capacity(layouts.len()); tried.len()];
++        let mut done = 0;
++        let mut goal = if all { layouts.len() } else { s.first };
++        let mut best;
++        loop {
++            let end = goal.min(layouts.len());
++            for &i in &alive {
++                table.play(tried[i], done..end);
++                shots[i].extend_from_slice(&table.shots[done..end]);
++            }
++            done = end;
++            best = alive[0];
++            for &i in &alive[1..] {
++                if total(&shots[i]) < total(&shots[best]) {
++                    best = i;
++                }
++            }
++            if done == layouts.len() || table.work >= s.work * 1000 {
++                break;
++            }
++            alive.retain(|&i| {
++                let (mean, se) = difference(&shots[best], &shots[i]);
++                let limit = if i == 0 { s.keep } else { s.drop };
++                i == best || mean <= limit * se
++            });
++            if alive.len() == 1 {
++                break;
++            }
++            goal = done * 2;
++        }
++        if best == 0 {
++            return base;
++        }
++        if !all && alive.contains(&0) {
++            let (mean, se) = difference(&shots[0], &shots[best]);
++            if mean >= -s.margin * se {
++                return base;
++            }
++        }
++        tried[best]
++    }
++}
++
++fn total(shots: &[u16]) -> u64 {
++    shots.iter().map(|&s| u64::from(s)).sum()
++}
++
++/// The mean of `b - a`, layout by layout, and its standard error.
++fn difference(a: &[u16], b: &[u16]) -> (f64, f64) {
++    let n = a.len() as f64;
++    let (mut sum, mut squares) = (0i64, 0i64);
++    for (&a, &b) in a.iter().zip(b) {
++        let d = i64::from(b) - i64::from(a);
++        sum += d;
++        squares += d * d;
++    }
++    let mean = sum as f64 / n;
++    let var = (squares as f64 / n - mean * mean).max(0.0) * n / (n - 1.0).max(1.0);
++    (mean, (var / n).sqrt())
++}
++
++/// A placement with its cells as a walk over the board.
++#[derive(Copy, Clone)]
++struct Place {
++    mask: u128,
++    start: u8,
++    stride: u8,
++}
++
++struct Places {
++    /// By ship length.
++    all: [Vec<Place>; 6],
++    /// `through[len][cell]`: the placements over a cell.
++    through: [Vec<Vec<Place>>; 6],
++}
++
++fn places() -> &'static Places {
++    static PLACES: OnceLock<Places> = OnceLock::new();
++    PLACES.get_or_init(|| {
++        let all: [Vec<Place>; 6] = std::array::from_fn(|len| {
++            if len < 2 {
++                return Vec::new();
++            }
++            let place = |mask: u128| Place {
++                mask,
++                start: mask.trailing_zeros() as u8,
++                stride: if mask & (mask >> 1) != 0 { 1 } else { SIZE as u8 },
++            };
++            placements(SIZE, SIZE, len).into_iter().map(place).collect()
++        });
++        let through = std::array::from_fn(|len| {
++            let over = |c: usize| all[len].iter().copied().filter(|p| p.mask >> c & 1 == 1).collect();
++            (0..CELLS).map(over).collect()
++        });
++        Places { all, through }
++    })
++}
++
++/// The weight of a placement by the number of open hits it crosses, times 2.
++const WEIGHTS: [f32; 6] = [2.0, 12.0, 72.0, 432.0, 2592.0, 15552.0];
++
++/// The scores of `density` in a playout, kept up to date shot by shot.
++///
++/// A key is twice the score, plus 1 on odd cells, so the largest key is the
++/// choice of `density`. The first of equal keys wins, as there. Keys are whole
++/// numbers far below 2^24, so `f32` is exact. Cells already shot are at minus
++/// infinity.
++#[derive(Clone)]
++struct Scores {
++    keys: [f32; 104],
++    shot: u128,
++    /// Hits that belong to no sunk ship.
++    open: u128,
++    /// Misses and sunk ships.
++    blocked: u128,
++    /// How many ships of each length are afloat.
++    afloat: [u8; 6],
++}
++
++impl Scores {
++    fn new() -> Scores {
++        let mut scores = Scores {
++            keys: [f32::NEG_INFINITY; 104],
++            shot: 0,
++            open: 0,
++            blocked: 0,
++            afloat: [0, 0, 1, 2, 1, 1],
++        };
++        for cell in Cell::all() {
++            scores.keys[cell.index()] = ((cell.row() + cell.col()) % 2) as f32;
++        }
++        for len in 2..=5 {
++            for place in &places().all[len] {
++                scores.add(len, place, 2.0 * f32::from(scores.afloat[len]));
++            }
++        }
++        scores
++    }
++
++    #[inline(always)]
++    fn add(&mut self, len: usize, place: &Place, value: f32) {
++        let mut cell = place.start as usize;
++        for _ in 0..len {
++            self.keys[cell] += value;
++            cell += place.stride as usize;
++        }
++    }
++
++    /// Changes the weight of every placement over the cell by this factor.
++    #[inline(always)]
++    fn scale(&mut self, cell: usize, factor: f32) {
++        let places = places();
++        for len in 2..=5 {
++            if self.afloat[len] == 0 {
++                continue;
++            }
++            let change = f32::from(self.afloat[len]) * (factor - 1.0);
++            for place in &places.through[len][cell] {
++                if place.mask & self.blocked == 0 {
++                    self.add(len, place, change * WEIGHTS[(place.mask & self.open).count_ones() as usize]);
++                }
++            }
++        }
++    }
++
++    fn best(&self) -> usize {
++        let mut top = [f32::NEG_INFINITY; 8];
++        for chunk in self.keys.chunks_exact(8) {
++            for (top, &key) in top.iter_mut().zip(chunk) {
++                *top = if key > *top { key } else { *top };
++            }
++        }
++        let top = top.into_iter().fold(f32::NEG_INFINITY, |a, b| if b > a { b } else { a });
++        self.keys.iter().position(|&k| k == top).expect("the largest key is in the list")
++    }
++
++    /// Adds an answer. Returns false when a sunk ship can lie in more than one
++    /// way: `density` then shares its cells out, which this type cannot do.
++    #[inline]
++    fn record(&mut self, cell: usize, answer: u8) -> bool {
++        let bit = 1u128 << cell;
++        self.shot |= bit;
++        match answer {
++            MISS => {
++                self.scale(cell, 0.0);
++                self.blocked |= bit;
++            }
++            HIT => {
++                self.scale(cell, WEIGHTS[1] / WEIGHTS[0]);
++                self.open |= bit;
++            }
++            sunk => {
++                let len = FLEET[(sunk - SUNK) as usize].len();
++                let allowed = self.open | bit;
++                let mut fits = places().through[len][cell].iter().filter(|p| p.mask & !allowed == 0);
++                let (Some(ship), None) = (fits.next(), fits.next()) else { return false };
++                for place in &places().all[len] {
++                    if place.mask & self.blocked == 0 {
++                        self.add(len, place, -WEIGHTS[(place.mask & self.open).count_ones() as usize]);
++                    }
++                }
++                self.afloat[len] -= 1;
++                for_each_bit(ship.mask, |c| {
++                    self.scale(c, 0.0);
++                    self.blocked |= 1 << c;
++                    self.open &= !(1 << c);
++                });
++            }
++        }
++        self.keys[cell] = f32::NEG_INFINITY;
++        true
++    }
++}
++
++/// Answers as small numbers. `SUNK + i` is the ship `FLEET[i]`.
++const MISS: u8 = 0;
++const HIT: u8 = 1;
++const SUNK: u8 = 2;
++
++fn code(outcome: Outcome) -> u8 {
++    match outcome {
++        Outcome::Miss => MISS,
++        Outcome::Hit => HIT,
++        Outcome::Sunk(kind) => SUNK + kind.index() as u8,
++    }
++}
++
++fn outcome(code: u8) -> Outcome {
++    match code {
++        MISS => Outcome::Miss,
++        HIT => Outcome::Hit,
++        sunk => Outcome::Sunk(ship(sunk)),
++    }
++}
++
++fn ship(code: u8) -> ShipKind {
++    FLEET[(code - SUNK) as usize]
++}
++
++#[inline(always)]
++fn answer(layout: &Layout, shot: u128, cell: usize) -> u8 {
++    for (i, &mask) in layout.iter().enumerate() {
++        if mask >> cell & 1 == 1 {
++            return if mask & !(shot | 1 << cell) == 0 { SUNK + i as u8 } else { HIT };
++        }
++    }
++    MISS
++}
++
++/// Plays layouts to the end with `density`.
++///
++/// Layouts that gave the same answers so far are in the same position, so
++/// `density` chooses once for all of them.
++struct Table<'a> {
++    layouts: &'a [Layout],
++    /// `None` when the cells of a sunk ship are unclear at the start.
++    start: Option<Scores>,
++    path: Vec<(Cell, Outcome)>,
++    given: usize,
++    density: Density,
++    /// Shots to the end, the first one counted, by layout.
++    shots: Vec<u16>,
++    codes: Vec<u8>,
++    /// Shots chosen so far. A slow one counts as 20.
++    work: usize,
++}
++
++impl<'a> Table<'a> {
++    fn new(knowledge: &Knowledge, layouts: &'a [Layout]) -> Table<'a> {
++        let mut scores = Scores::new();
++        let clear = knowledge.history().iter().all(|&(cell, outcome)| scores.record(cell.index(), code(outcome)));
++        Table {
++            layouts,
++            start: clear.then_some(scores),
++            path: knowledge.history().to_vec(),
++            given: knowledge.shots_fired(),
++            density: Density::new(),
++            shots: vec![0; layouts.len()],
++            codes: vec![0; layouts.len()],
++            work: 0,
++        }
++    }
++
++    /// Shoots `first`, then plays on with `density`. Fills `shots[range]`.
++    fn play(&mut self, first: Cell, range: std::ops::Range<usize>) {
++        let mut group: Vec<u16> = range.map(|i| i as u16).collect();
++        self.go(self.start.clone(), first.index(), &mut group);
++        debug_assert_eq!(self.path.len(), self.given);
++    }
++
++    /// Shoots `cell` at the layouts of the group, and plays on.
++    /// Without scores the real `density` chooses from the path.
++    fn go(&mut self, mut scores: Option<Scores>, mut cell: usize, group: &mut [u16]) {
++        let depth = self.path.len();
++        loop {
++            self.work += if scores.is_some() { 1 } else { 20 };
++            let shot = match &scores {
++                Some(scores) => scores.shot,
++                None => self.path.iter().fold(0, |mask, (cell, _)| mask | cell.bit()),
++            };
++            let mut seen = 0u8;
++            for &i in group.iter() {
++                let code = answer(&self.layouts[i as usize], shot, cell);
++                self.codes[i as usize] = code;
++                seen |= 1 << code;
++            }
++            let at = Cell::from_index(cell).expect("a cell of the board");
++            if seen.is_power_of_two() {
++                let code = seen.trailing_zeros() as u8;
++                self.path.push((at, outcome(code)));
++                match self.next(&mut scores, cell, code) {
++                    Some(next) => cell = next,
++                    None => {
++                        self.finish(group);
++                        break;
++                    }
++                }
++                continue;
++            }
++            let mut rest = group;
++            for code in 0..SUNK + 5 {
++                if seen >> code & 1 == 0 {
++                    continue;
++                }
++                let mut n = 0;
++                for i in 0..rest.len() {
++                    if self.codes[rest[i] as usize] == code {
++                        rest.swap(i, n);
++                        n += 1;
++                    }
++                }
++                let (part, others) = rest.split_at_mut(n);
++                rest = others;
++                self.path.push((at, outcome(code)));
++                let mut scores = scores.clone();
++                match self.next(&mut scores, cell, code) {
++                    Some(next) => self.go(scores, next, part),
++                    None => self.finish(part),
++                }
++                self.path.pop();
++            }
++            break;
++        }
++        self.path.truncate(depth);
++    }
++
++    /// Adds the answer, the last one of the path, and returns the next shot.
++    /// `None` when the fleet is sunk.
++    fn next(&mut self, scores: &mut Option<Scores>, cell: usize, code: u8) -> Option<usize> {
++        if code >= SUNK && self.path.iter().filter(|(_, o)| matches!(o, Outcome::Sunk(_))).count() == 5 {
++            return None;
++        }
++        if scores.as_mut().is_some_and(|s| !s.record(cell, code)) {
++            *scores = None;
++        }
++        Some(match scores {
++            Some(scores) => scores.best(),
++            None => {
++                let knowledge = Knowledge::from_history(&self.path).expect("answers of a real layout");
++                self.density.next_shot(&knowledge).index()
++            }
++        })
++    }
++
++    fn finish(&mut self, group: &[u16]) {
++        for &i in group {
++            self.shots[i as usize] = (self.path.len() - self.given) as u16;
++        }
++    }
++}
++
++/// Calls `f` with the index of each cell in the mask.
++fn for_each_bit(mut mask: u128, mut f: impl FnMut(usize)) {
++    while mask != 0 {
++        f(mask.trailing_zeros() as usize);
++        mask &= mask - 1;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Plays one layout with the real `density`, without any shortcut.
++    fn plain(knowledge: &Knowledge, first: Cell, layout: &Layout) -> u16 {
++        let mut knowledge = knowledge.clone();
++        let mut density = Density::new();
++        let mut cell = first;
++        let mut shots = 0;
++        loop {
++            let code = answer(layout, knowledge.shot_mask(), cell.index());
++            knowledge.record(cell, outcome(code)).unwrap();
++            shots += 1;
++            if knowledge.all_sunk() {
++                return shots;
++            }
++            cell = density.next_shot(&knowledge);
++        }
++    }
++
++    fn check(knowledge: &Knowledge, layouts: &[Layout]) {
++        let mut table = Table::new(knowledge, layouts);
++        for first in knowledge.open_cells().step_by(17) {
++            table.play(first, 0..layouts.len());
++            for (layout, &shots) in layouts.iter().zip(&table.shots) {
++                assert_eq!(shots, plain(knowledge, first, layout), "{first} after {:?}", knowledge.history());
++            }
++        }
++    }
++
++    #[test]
++    fn fast_playouts_are_games_of_density() {
++        // Positions along games with odd shots, so that they are messy.
++        let (starts, _) = fitting_layouts(&Knowledge::new(), 40, 0);
++        for (i, layout) in starts.iter().enumerate() {
++            let mut knowledge = Knowledge::new();
++            let mut density = Density::new();
++            while !knowledge.all_sunk() {
++                if knowledge.shots_fired() % 8 == i % 8 {
++                    let (layouts, _) = fitting_layouts(&knowledge, 30, 0);
++                    assert!(!layouts.is_empty());
++                    check(&knowledge, &layouts);
++                }
++                let mut cell = density.next_shot(&knowledge);
++                if (knowledge.shots_fired() + i) % 3 == 0 {
++                    cell = knowledge.open_cells().nth((knowledge.shots_fired() * 7 + i) % 30 % (100 - knowledge.shots_fired())).unwrap();
++                }
++                let code = answer(layout, knowledge.shot_mask(), cell.index());
++                knowledge.record(cell, outcome(code)).unwrap();
++            }
++        }
++    }
++
++    #[test]
++    fn playouts_also_run_when_a_sunk_ship_is_unclear() {
++        // The destroyer is D5-E5 or E4-E5.
++        let at = |s: &str| Cell::parse(s).unwrap();
++        let history =
++            [(at("D5"), Outcome::Hit), (at("E4"), Outcome::Hit), (at("E5"), Outcome::Sunk(ShipKind::Destroyer))];
++        let knowledge = Knowledge::from_history(&history).unwrap();
++        let (layouts, _) = fitting_layouts(&knowledge, 60, 0);
++        assert!(Table::new(&knowledge, &layouts).start.is_none());
++        check(&knowledge, &layouts);
++        assert!(!knowledge.is_shot(Playout::default().next_shot(&knowledge)));
++    }
++}
+diff --git a/src/strategy/posterior.rs b/src/strategy/posterior.rs
+index 99cb265..aa5ff55 100644
+--- a/src/strategy/posterior.rs
++++ b/src/strategy/posterior.rs
+@@ -408,6 +408,107 @@ impl Cover {
+     }
+ }
+ 
++/// A full layout: one mask per ship, in `FLEET` order.
++pub(super) type Layout = [u128; 5];
++
++/// Up to this many combinations are gone through one by one.
++const LIST_STEPS: f64 = 50_000.0;
++
++/// Layouts that agree with every answer: all of them, and true, when there
++/// are at most `most`. Otherwise `most` random ones, each with the same
++/// chance, seeded from the position, and false. The list is empty when no
++/// layout fits, or when random tries found almost none. Another `salt` draws
++/// other layouts.
++pub(super) fn fitting_layouts(knowledge: &Knowledge, most: usize, salt: u64) -> (Vec<Layout>, bool) {
++    fn covers(position: &Position, open_hits: u128, left: Ships, options: &Options, at: [u8; 5], out: &mut Vec<Cover>) {
++        match next_step(position, open_hits, left, options) {
++            Step::Dead => {}
++            Step::Covered => out.push(Cover { at, left, ..Cover::default() }),
++            Step::Cover(cell) => {
++                for ship in left.iter() {
++                    options[ship].and(&position.tables.through[ship][cell]).for_each(|p| {
++                        let (open_hits, options) = put(position.tables, open_hits, options, ship, p);
++                        let mut at = at;
++                        at[ship] = p as u8;
++                        covers(position, open_hits, left.without(ship), &options, at, out);
++                    });
++                }
++            }
++        }
++    }
++    fn list(tables: &Tables, left: Ships, options: &Options, at: [u8; 5], out: &mut Vec<[u8; 5]>) {
++        let Some(ship) = left.iter().next() else {
++            out.push(at);
++            return;
++        };
++        options[ship].for_each(|p| {
++            let mut at = at;
++            at[ship] = p as u8;
++            list(tables, left.without(ship), &put(tables, 0, options, ship, p).1, at, out);
++        });
++    }
++    let position = Position::new(knowledge);
++    let tables = position.tables;
++    let mut found = Vec::new();
++    covers(&position, position.hits, Ships::ALL, &position.options, [0; 5], &mut found);
++    // The ships that a cover leaves over touch no hit.
++    let places: [Vec<u8>; 5] = std::array::from_fn(|ship| {
++        let clear = |&p: &usize| tables.masks[ship][p] & position.hits == 0;
++        position.options[ship].iter().filter(clear).map(|p| p as u8).collect()
++    });
++    let mut mass = 0.0;
++    let sums: Vec<f64> = found
++        .iter()
++        .map(|c| {
++            mass += c.left.iter().map(|s| places[s].len() as f64).product::<f64>();
++            mass
++        })
++        .collect();
++    let mut draws = Draws(Draws(position.seed ^ salt).next());
++    let mut layouts: Vec<[u8; 5]> = Vec::new();
++    let mut all = false;
++    if mass <= LIST_STEPS {
++        for cover in &found {
++            list(tables, cover.left, &cover.options(&position), cover.at, &mut layouts);
++        }
++        all = layouts.len() <= most;
++        // Random ones to the front.
++        for i in 0..if all { 0 } else { most } {
++            let j = i + (draws.unit() * (layouts.len() - i) as f64) as usize;
++            layouts.swap(i, j);
++        }
++        layouts.truncate(most);
++    } else {
++        // As in `Count::draw`: a cover by its size, a place for each ship
++        // that is left, and kept if no two ships overlap.
++        'draw: for _ in 0..most * 50 {
++            if layouts.len() == most {
++                break;
++            }
++            let u = draws.unit() * mass;
++            let cover = &found[sums.partition_point(|&s| s <= u).min(found.len() - 1)];
++            let mut at = cover.at;
++            let mut used = 0u128;
++            for ship in 0..5 {
++                if cover.left.contains(ship) {
++                    at[ship] = places[ship][(draws.unit() * places[ship].len() as f64) as usize];
++                }
++                let mask = tables.masks[ship][at[ship] as usize];
++                if used & mask != 0 {
++                    continue 'draw;
++                }
++                used |= mask;
++            }
++            layouts.push(at);
++        }
++        if layouts.len() < most / 10 {
++            layouts.clear();
++        }
++    }
++    let masks = |at: [u8; 5]| std::array::from_fn(|ship| tables.masks[ship][at[ship] as usize]);
++    (layouts.into_iter().map(masks).collect(), all)
++}
++
+ /// Sums up layouts.
+ struct Count<'a> {
+     tables: &'static Tables,
+diff --git a/tests/strategies.rs b/tests/strategies.rs
+index cc8b7f6..b3e393e 100644
+--- a/tests/strategies.rs
++++ b/tests/strategies.rs
+@@ -6,7 +6,8 @@ use battleship::bench::{self, paired_difference, strength, win_rate, SeedSet};
+ use battleship::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, TargetBoard, FLEET};
+ use battleship::engine::layout::placements;
+ use battleship::strategy::{
+-    by_name, some_layout_fits, Knowledge, KnowledgeError, Posterior, Shooter, STRATEGIES,
++    by_name, shots_saved, some_layout_fits, Knowledge, KnowledgeError, Playout, PlayoutSettings, Posterior, Shooter,
++    STRATEGIES,
+ };
+ use rand::rngs::StdRng;
+ use rand::SeedableRng;
+@@ -508,6 +509,32 @@ fn knowledge_accepts_every_real_game_and_refuses_too_many_hits() {
+     assert_eq!(k.record(c("C1"), Outcome::Sunk(ShipKind::Cruiser)), Err(KnowledgeError::Impossible));
+ }
+ 
++#[test]
++fn playout_never_loses_to_density_when_it_knows_every_layout() {
++    // Late in a game all fitting layouts are played, so the choice cannot be
++    // worse than the one of `density` when `density` plays on. The same
++    // position gives the same shot.
++    let settings = PlayoutSettings::parse("when=exact:from=0").unwrap();
++    let (mut other, mut saved) = (0, 0.0);
++    for seed in 0..40 {
++        let (_, history) = play_solo_traced(&mut Playout::new(settings), fleet(seed));
++        for n in 0..history.len() {
++            let k = Knowledge::from_history(&history[..n]).unwrap();
++            assert_eq!(Playout::new(settings).next_shot(&k), history[n].0, "seed {seed}, shot {n}");
++            let plain = by_name("density", 0).unwrap().next_shot(&k);
++            if plain != history[n].0 {
++                let (mean, se) = shots_saved(&k, plain, history[n].0, 60_000, seed);
++                assert_eq!(se, 0.0, "not every layout was played");
++                assert!(mean > 0.0, "seed {seed}, shot {n}: {mean}");
++                other += 1;
++                saved += mean;
++            }
++        }
++    }
++    println!("{other} other cells, {saved:.2} shots saved in 40 games");
++    assert!(other > 5);
++}
++
+ #[test]
+ fn posterior_opens_on_an_odd_cell_in_the_middle() {
+     // On an empty board the shares are drawn, so the cells near the middle

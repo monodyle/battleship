@@ -1,0 +1,1016 @@
+diff --git a/src/cli/learn.rs b/src/cli/learn.rs
+index 66fe767..f09744a 100644
+--- a/src/cli/learn.rs
++++ b/src/cli/learn.rs
+@@ -1,6 +1,6 @@
+ use super::Args;
+ use crate::hiding::Score;
+-use crate::learnbench::{mean_se, run, SeriesResult};
++use crate::learnbench::{mean_se, run_arms, SeriesResult};
+ use crate::learner::LearnConfig;
+ use crate::strategy::Mixing;
+ use crate::opponent::{KINDS, SWITCH_AT};
+@@ -26,6 +26,9 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+     };
+     let mut with = LearnConfig::ON;
+     with.keep = args.take("keep", with.keep)?;
++    with.change = args.take("change", with.change)?;
++    let versus: Option<f64> = args.take_text("versus-change")?.map(|v| v.parse().map_err(|_| format!("--versus-change: cannot read {v:?}"))).transpose()?;
++    let block: usize = args.take("blocks", 0)?;
+     if args.take_flag("no-layouts")? {
+         with.use_layouts = false;
+     }
+@@ -48,6 +51,9 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+     if !(0.0..=1.0).contains(&with.keep) {
+         return Err("--keep must be a number from 0 to 1".to_string());
+     }
++    if !(0.0..=0.5).contains(&with.change) || versus.is_some_and(|c| !(0.0..=0.5).contains(&c)) {
++        return Err("--change and --versus-change must be numbers from 0 to 0.5".to_string());
++    }
+     if names.iter().any(|n| n == "switcher") && games <= SWITCH_AT {
+         return Err(format!("the switcher changes habits after {SWITCH_AT} games: use --games above {SWITCH_AT} or leave it out"));
+     }
+@@ -71,22 +77,61 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+     );
+     let mut rows = Vec::new();
+     for name in &names {
+-        let pairs = run(name, base_seed, series, games, with, threads).expect("the name was checked");
++        let off = LearnConfig { mixing: with.mixing, ..LearnConfig::OFF };
++        let mut before = Vec::new();
++        let pairs: Vec<(SeriesResult, SeriesResult)> = match versus {
++            None => run_arms(name, base_seed, series, games, [off, with], threads).expect("the name was checked").into_iter().map(|[a, b]| (a, b)).collect(),
++            Some(change) => {
++                let old = LearnConfig { change, ..with };
++                let arms = run_arms(name, base_seed, series, games, [off, old, with], threads).expect("the name was checked");
++                arms.into_iter().map(|[a, old, b]| { before.push((a.clone(), old)); (a, b) }).collect()
++            }
++        };
+         let row = summary(&pairs, 0, games);
+         println!("{:<11} {}", name, row);
+-        rows.push((name.clone(), pairs));
++        rows.push((name.clone(), pairs, before));
+     }
+     let half = games / 2;
+     println!("\nSecond half of each series only (games {} to {games}), where the memory is fuller.", half + 1);
+     if names.iter().any(|n| n == "switcher") {
+         println!("The switcher changes habits after game {SWITCH_AT}: from then on the memory holds the old habit.");
+     }
+-    for (name, pairs) in &rows {
++    for (name, pairs, _) in &rows {
+         println!("{:<11} {}", name, summary(pairs, half, games));
+     }
++    let blocks: Vec<(usize, usize)> = if block == 0 { Vec::new() } else { (0..games).step_by(block).map(|from| (from, (from + block).min(games))).collect() };
++    if let Some(change) = versus {
++        println!("\nGain in bot shots: before (--change {change}) -> after (--change {}).", with.change);
++        println!("The difference is taken series by series (same seeds); its error is over the series.");
++        for (name, pairs, before) in &rows {
++            for &(from, to) in [(0, games), (half, games)].iter().chain(&blocks) {
++                let (was, is) = (gains(before, from, to), gains(pairs, from, to));
++                let (diff, se) = mean_se(&is.iter().zip(&was).map(|(a, b)| a - b).collect::<Vec<_>>());
++                let z = if se > 0.0 { diff / se } else { 0.0 };
++                println!(
++                    "{:<11} games {:>3} to {:>3} {:>+8.3} -> {:>+8.3}  difference {:>+7.3} +-{:<6.3} z {:>+6.1}",
++                    name, from + 1, to, mean_se(&was).0 + 0.0, mean_se(&is).0 + 0.0, diff + 0.0, se, z + 0.0
++                );
++            }
++        }
++    } else if block > 0 {
++        println!("\nGain in bot shots in blocks of {block} games.");
++        for (name, pairs, _) in &rows {
++            for &(from, to) in &blocks {
++                let (gain, se) = mean_se(&gains(pairs, from, to));
++                println!("{:<11} games {:>3} to {:>3} {:>+8.2} +-{:<6.2}", name, from + 1, to, gain + 0.0, se);
++            }
++        }
++    }
+     Ok(())
+ }
+ 
++/// The gain in bot shots per game over some games, for each series.
++fn gains(pairs: &[(SeriesResult, SeriesResult)], from: usize, to: usize) -> Vec<f64> {
++    let sum = |r: &SeriesResult| r.bot_shots[from..to].iter().sum::<usize>() as f64;
++    pairs.iter().map(|(off, on)| (sum(off) - sum(on)) / (to - from) as f64).collect()
++}
++
+ fn summary(pairs: &[(SeriesResult, SeriesResult)], from: usize, to: usize) -> String {
+     let mean = |v: &[usize]| v[from..to].iter().sum::<usize>() as f64 / (to - from) as f64;
+     let meanf = |v: &[f64]| v[from..to].iter().sum::<f64>() / (to - from) as f64;
+diff --git a/src/cli/mod.rs b/src/cli/mod.rs
+index 92633d9..8ddf8d5 100644
+--- a/src/cli/mod.rs
++++ b/src/cli/mod.rs
+@@ -38,6 +38,9 @@ Commands:
+             --series N (default 200)  --games N per series (default 50)  --set A|B
+             --opponents a,b,c (default all)  --threads N
+             --keep X (share of old counts kept per game, default 0.98)
++            --change X (chance per game that the opponent changes the placing habit, default 0.05)
++            --blocks N (also print the gain in bot shots per N games)
++            --versus-change X (also compare with another --change; 0 = as before turn 007)
+             --no-layouts / --no-shots (switch one use of the memory off)
+             --draws N  --score cells|ships|last|replay|replay-any  --jitter X  --gate X
+                     (how the bot places its ships, see src/hiding.rs)
+diff --git a/src/habits.rs b/src/habits.rs
+index 9bdc26a..daf77ec 100644
+--- a/src/habits.rs
++++ b/src/habits.rs
+@@ -12,6 +12,10 @@
+ //!   `n / (n + alpha)` after `n` games, and else follows the taste. How much
+ //!   to believe in repeats comes from the repeats seen so far: opponents
+ //!   without favourites almost never put five ships on old places.
++//!
++//! People change. Before the taste is read, the last layouts are compared
++//! with the older ones, see `current`. If two tastes explain them better than
++//! one, only the layouts since the change count for the taste.
+ 
+ use crate::engine::layout::placements;
+ use crate::engine::{Cell, Orientation, CELLS, FLEET, SIZE};
+@@ -38,8 +42,29 @@ const HABIT: f64 = 0.35;
+ const ALPHAS: [f64; 3] = [1.0, 4.0, 16.0];
+ const REPEATER: f64 = 0.02;
+ 
++/// The chance that the opponent changes the taste after a game, before any
++/// layout is seen. A higher chance finds a change sooner, and more often sees
++/// one where there is none: that forgets layouts that were still good.
++pub const CHANGE: f64 = 0.05;
++
++/// The broad waves, as numbers of terms: together at most 4 of rows squared
++/// plus columns squared. A change of habit must show within a few games, and
++/// a few games can only tell broad maps apart: each number more that is
++/// fitted costs evidence.
++const BROAD: [usize; 5] = [0, 1, 4, 5, 9];
++type Broad = [f64; BROAD.len()];
++/// The size of a taste in the test for a change.
++const CHANGE_TASTE: f64 = 0.15;
++
+ type Terms = [f64; TERMS];
+ 
++/// Remembered layouts for the taste: how many, and how often each cell held
++/// a ship.
++struct Seen {
++    games: f64,
++    cells: [f64; CELLS],
++}
++
+ /// One placement: its spot in the memory and its terms, summed over its cells.
+ struct Place {
+     spot: Spot,
+@@ -53,6 +78,10 @@ struct Tables {
+     cells: [Terms; CELLS],
+     /// Every placement by ship, in the order of `placements`.
+     places: [Vec<Place>; 5],
++    /// The broad terms of a whole layout without habits: their mean, and how
++    /// they vary together (ship by ship).
++    mean: Broad,
++    spread: [Broad; BROAD.len()],
+ }
+ 
+ fn tables() -> &'static Tables {
+@@ -73,7 +102,7 @@ fn tables() -> &'static Tables {
+             let others = (0..5).filter(|&other| other != ship);
+             others.map(|o| masks[o].iter().filter(|m| **m & mask == 0).count() as f64 / masks[o].len() as f64).product()
+         };
+-        let places = FLEET.map(|kind| {
++        let places: [Vec<Place>; 5] = FLEET.map(|kind| {
+             let ship = kind.index();
+             let all: f64 = masks[ship].iter().map(|&mask| room(ship, mask)).sum();
+             masks[ship]
+@@ -90,17 +119,36 @@ fn tables() -> &'static Tables {
+                 })
+                 .collect()
+         });
+-        Tables { cells, places }
++        let mut mean = [0.0; BROAD.len()];
++        let mut spread = [[0.0; BROAD.len()]; BROAD.len()];
++        for places in &places {
++            let mut ship = [0.0; BROAD.len()];
++            places.iter().for_each(|place| add(&mut ship, &broad(&place.terms), place.plain));
++            for place in places {
++                let mut off = broad(&place.terms);
++                add(&mut off, &ship, -1.0);
++                for (row, o) in spread.iter_mut().zip(off) {
++                    add(row, &off, place.plain * o);
++                }
++            }
++            add(&mut mean, &ship, 1.0);
++        }
++        Tables { cells, places, mean, spread }
+     })
+ }
+ 
+-fn add(to: &mut Terms, terms: &Terms, times: f64) {
++/// The broad ones among the terms.
++fn broad(terms: &Terms) -> Broad {
++    BROAD.map(|t| terms[t])
++}
++
++fn add<const N: usize>(to: &mut [f64; N], terms: &[f64; N], times: f64) {
+     for (to, term) in to.iter_mut().zip(terms) {
+         *to += times * term;
+     }
+ }
+ 
+-fn dot(a: &Terms, b: &Terms) -> f64 {
++fn dot<const N: usize>(a: &[f64; N], b: &[f64; N]) -> f64 {
+     a.iter().zip(b).map(|(a, b)| a * b).sum()
+ }
+ 
+@@ -109,10 +157,16 @@ fn dot(a: &Terms, b: &Terms) -> f64 {
+ /// opponent without habits this one puts the ship there. All weights are
+ /// above 0. `None` when the memory shows no habit, or is empty.
+ pub fn placement_weights(memory: &Memory) -> Option<[Vec<f64>; 5]> {
++    placement_weights_with(memory, CHANGE)
++}
++
++/// The same, for an opponent who changes the taste after a game with chance
++/// `change`. With 0 all remembered layouts count for the taste.
++pub fn placement_weights_with(memory: &Memory, change: f64) -> Option<[Vec<f64>; 5]> {
+     if memory.layouts() <= 0.0 {
+         return None;
+     }
+-    let (mut chances, mut habit) = taste_chances(memory);
++    let (mut chances, mut habit) = taste_chances(&current(memory, change));
+     if memory.full_layouts() > 0.0 {
+         habit = habit.max(add_favourites(memory, &mut chances));
+     }
+@@ -147,11 +201,11 @@ fn map_chances(map: &Terms) -> ([Vec<f64>; 5], f64) {
+ ///
+ /// It fits one map for each size of taste in `TASTES`. How well each explains
+ /// the memory, against no taste, says how much its chances count.
+-fn taste_chances(memory: &Memory) -> ([Vec<f64>; 5], f64) {
++fn taste_chances(seen: &Seen) -> ([Vec<f64>; 5], f64) {
+     let mut fits = vec![((1.0 - TASTE).ln(), map_chances(&[0.0; TERMS]).0)];
+     let mut map = [0.0; TERMS];
+     for size in TASTES {
+-        let evidence = fit(memory, size, &mut map);
++        let evidence = fit(seen, size, &mut map);
+         fits.push((evidence + (TASTE / TASTES.len() as f64).ln(), map_chances(&map).0));
+     }
+     let top = fits.iter().fold(f64::NEG_INFINITY, |top, f| top.max(f.0));
+@@ -166,23 +220,125 @@ fn taste_chances(memory: &Memory) -> ([Vec<f64>; 5], f64) {
+     (chances, 1.0 - (fits[0].0 - top).exp() / sum)
+ }
+ 
++/// How many of the remembered layouts count for the taste (a weighted count),
++/// when the opponent changes it after a game with chance `change`.
++pub fn trusted_games(memory: &Memory, change: f64) -> f64 {
++    current(memory, change).games
++}
++
++/// The remembered layouts that speak for the taste of today.
++///
++/// For every number of last games it asks: did the taste change just before
++/// them? The answer weighs how well two tastes, one before and one after,
++/// explain the layouts, against one taste for all. As long as one taste is
++/// the better story, all layouts count. Counting the old ones a little less
++/// at every doubt would cost too much against steady opponents. Once a change
++/// is the better story, a layout counts by the belief that it came after it.
++///
++/// Favourite places are not part of this: a favourite that was not used for
++/// some games is still a favourite, and a new one is no change of habit.
++fn current(memory: &Memory, change: f64) -> Seen {
++    let mut all = Seen { games: memory.layouts(), cells: [0.0; CELLS] };
++    let mut older = [0.0; BROAD.len()];
++    for cell in Cell::all() {
++        all.cells[cell.index()] = memory.ship_count(cell);
++        add(&mut older, &broad(&tables().cells[cell.index()]), memory.ship_count(cell));
++    }
++    if change <= 0.0 || memory.recent().is_empty() {
++        return all;
++    }
++    // Fading is for the taste itself. Whether it changed is judged on whole
++    // games: each layout of the window counts 1.
++    let layouts: Vec<Broad> = memory
++        .recent()
++        .iter()
++        .map(|game| {
++            let mut terms = [0.0; BROAD.len()];
++            Cell::all().filter(|c| game.cells & c.bit() != 0).for_each(|c| add(&mut terms, &broad(&tables().cells[c.index()]), 1.0));
++            terms
++        })
++        .collect();
++    let mut before = all.games;
++    for (game, terms) in memory.recent().iter().zip(&layouts) {
++        add(&mut older, terms, 1.0 - game.weight);
++        before += 1.0 - game.weight;
++    }
++    let one = taste_evidence(&older, before);
++    // How much better a change is than no change, as a logarithm: just before
++    // the last game, before the last two, and so on.
++    let (mut newer, mut games) = ([0.0; BROAD.len()], 0.0);
++    let mut stories = Vec::new();
++    for terms in layouts.iter().rev() {
++        add(&mut newer, terms, 1.0);
++        add(&mut older, terms, -1.0);
++        games += 1.0;
++        before -= 1.0;
++        // Without a game before it there is nothing to change from.
++        if before < 1e-6 {
++            break;
++        }
++        stories.push((change / (1.0 - change)).ln() + taste_evidence(&newer, games) + taste_evidence(&older, before) - one);
++    }
++    let top = stories.iter().fold(f64::NEG_INFINITY, |top, s| top.max(*s));
++    let sum: f64 = stories.iter().map(|s| (s - top).exp()).sum();
++    // No change is the better story, or there is no story of a change.
++    if !(top + sum.ln() > 0.0) {
++        return all;
++    }
++    let mut seen = Seen { games: 0.0, cells: [0.0; CELLS] };
++    // The belief that the change came just before this game or an earlier one.
++    let mut belief = 1.0;
++    for (game, story) in memory.recent().iter().rev().zip(&stories) {
++        seen.games += belief * game.weight;
++        for cell in Cell::all().filter(|c| game.cells & c.bit() != 0) {
++            seen.cells[cell.index()] += belief * game.weight;
++        }
++        belief = (belief - (story - top).exp() / sum).max(0.0);
++    }
++    seen
++}
++
++/// The logarithm of how much better a broad taste explains some layouts than
++/// no taste does. `seen` is the sum of their broad terms. It takes the first
++/// Newton step of `fit` as the answer, which needs no loop over the placements.
++fn taste_evidence(seen: &Broad, games: f64) -> f64 {
++    let tables = tables();
++    let mut slope = *seen;
++    add(&mut slope, &tables.mean, -games);
++    let pull = broad(&pull(CHANGE_TASTE));
++    let mut bend = tables.spread;
++    for (t, row) in bend.iter_mut().enumerate() {
++        row.iter_mut().for_each(|b| *b *= games);
++        row[t] += pull[t];
++    }
++    factor(&mut bend);
++    let step = solve(&bend, slope);
++    let room: f64 = (0..BROAD.len()).map(|t| 0.5 * pull[t].ln() - bend[t][t].ln()).sum();
++    0.5 * dot(&slope, &step) + room
++}
++
++/// How strongly the prior pulls each number of the map to 0, for a taste of
++/// this size. Fine waves get a stronger pull than broad ones.
++fn pull(size: f64) -> Terms {
++    std::array::from_fn(|t| {
++        let (rows, cols) = ((t + 1) / WAVES, (t + 1) % WAVES);
++        (rows * rows + cols * cols) as f64 / 4.0 / (size * size)
++    })
++}
++
+ /// Moves `map` to the most likely map for the remembered ship cells, by
+ /// Newton's method. Each step moves to where the remembered layouts, the
+ /// expected ones, and the pull to 0 balance. Returns the logarithm of how
+ /// much better than no taste a taste of this size explains the memory
+ /// (Laplace's method).
+-fn fit(memory: &Memory, size: f64, map: &mut Terms) -> f64 {
++fn fit(layouts: &Seen, size: f64, map: &mut Terms) -> f64 {
+     let tables = tables();
+-    let games = memory.layouts();
++    let games = layouts.games;
+     let mut seen = [0.0; TERMS];
+     for cell in Cell::all() {
+-        add(&mut seen, &tables.cells[cell.index()], memory.ship_count(cell));
++        add(&mut seen, &tables.cells[cell.index()], layouts.cells[cell.index()]);
+     }
+-    // Fine waves get a stronger pull than broad ones.
+-    let pull: Terms = std::array::from_fn(|t| {
+-        let (rows, cols) = ((t + 1) / WAVES, (t + 1) % WAVES);
+-        (rows * rows + cols * cols) as f64 / 4.0 / (size * size)
+-    });
++    let pull = pull(size);
+     let mut evidence = 0.0;
+     for _ in 0..20 {
+         let mut slope: Terms = std::array::from_fn(|t| seen[t] - pull[t] * map[t]);
+@@ -229,8 +385,8 @@ fn fit(memory: &Memory, size: f64, map: &mut Terms) -> f64 {
+ 
+ /// Cholesky's method: writes the symmetric positive `a` as `l` times its
+ /// mirror image, and leaves `l` in the lower half. Only that half is read.
+-fn factor(a: &mut [Terms; TERMS]) {
+-    for i in 0..TERMS {
++fn factor<const N: usize>(a: &mut [[f64; N]; N]) {
++    for i in 0..N {
+         for j in 0..=i {
+             let sum = a[i][j] - (0..j).map(|k| a[i][k] * a[j][k]).sum::<f64>();
+             a[i][j] = if i == j { sum.sqrt() } else { sum / a[j][j] };
+@@ -239,12 +395,12 @@ fn factor(a: &mut [Terms; TERMS]) {
+ }
+ 
+ /// Solves `a x = b` for an `a` that went through `factor`.
+-fn solve(l: &[Terms; TERMS], mut b: Terms) -> Terms {
+-    for i in 0..TERMS {
++fn solve<const N: usize>(l: &[[f64; N]; N], mut b: [f64; N]) -> [f64; N] {
++    for i in 0..N {
+         b[i] = (b[i] - (0..i).map(|k| l[i][k] * b[k]).sum::<f64>()) / l[i][i];
+     }
+-    for i in (0..TERMS).rev() {
+-        b[i] = (b[i] - (i + 1..TERMS).map(|k| l[k][i] * b[k]).sum::<f64>()) / l[i][i];
++    for i in (0..N).rev() {
++        b[i] = (b[i] - (i + 1..N).map(|k| l[k][i] * b[k]).sum::<f64>()) / l[i][i];
+     }
+     b
+ }
+diff --git a/src/learnbench.rs b/src/learnbench.rs
+index e55ef40..6231f77 100644
+--- a/src/learnbench.rs
++++ b/src/learnbench.rs
+@@ -104,11 +104,20 @@ pub fn play_series_against(kind: &str, base_seed: u64, series: usize, games: usi
+ /// The rule for the random choices of the shooter (`with.mixing`) holds for
+ /// both arms and for the opponent that learns: all of them are the same bot.
+ pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnConfig, threads: usize) -> Option<Vec<(SeriesResult, SeriesResult)>> {
+-    Opponent::new(kind, 0)?;
+     let off = LearnConfig { mixing: with.mixing, ..LearnConfig::OFF };
++    let arms = run_arms(kind, base_seed, series, games, [off, with], threads)?;
++    Some(arms.into_iter().map(|[off, on]| (off, on)).collect())
++}
++
++/// Any number of arms of many series, from the same seeds. The opponent that
++/// learns is the same in all arms: it has the settings the bot plays with,
++/// and the rule for the random choices of the last arm.
++pub fn run_arms<const N: usize>(kind: &str, base_seed: u64, series: usize, games: usize, arms: [LearnConfig; N], threads: usize) -> Option<Vec<[SeriesResult; N]>> {
++    Opponent::new(kind, 0)?;
++    let with = arms[N - 1];
+     let rival = LearnConfig { mixing: with.mixing, ..LearnConfig::ON };
+     let threads = threads.clamp(1, series.max(1));
+-    let mut out: Vec<Option<(SeriesResult, SeriesResult)>> = vec![None; series];
++    let mut out: Vec<Option<[SeriesResult; N]>> = vec![None; series];
+     std::thread::scope(|scope| {
+         let handles: Vec<_> = (0..threads)
+             .map(|t| {
+@@ -116,17 +125,15 @@ pub fn run(kind: &str, base_seed: u64, series: usize, games: usize, with: LearnC
+                     (t..series)
+                         .step_by(threads)
+                         .map(|s| {
+-                            let without = play_series_against(kind, base_seed, s, games, off, rival).expect("known kind");
+-                            let on = play_series_against(kind, base_seed, s, games, with, rival).expect("known kind");
+-                            (s, (without, on))
++                            (s, arms.map(|arm| play_series_against(kind, base_seed, s, games, arm, rival).expect("known kind")))
+                         })
+                         .collect::<Vec<_>>()
+                 })
+             })
+             .collect();
+         for handle in handles {
+-            for (s, pair) in handle.join().expect("a benchmark thread panicked") {
+-                out[s] = Some(pair);
++            for (s, results) in handle.join().expect("a benchmark thread panicked") {
++                out[s] = Some(results);
+             }
+         }
+     });
+diff --git a/src/learner.rs b/src/learner.rs
+index 9e29970..27ec1ce 100644
+--- a/src/learner.rs
++++ b/src/learner.rs
+@@ -2,7 +2,7 @@
+ //! shoot and to place its ships.
+ 
+ use crate::engine::{Cell, Fleet, Outcome};
+-use crate::habits::placement_weights;
++use crate::habits::{placement_weights_with, CHANGE};
+ use crate::hiding::{self, Hiding};
+ use crate::memory::Memory;
+ use crate::strategy::{Density, Mixing, Shooter};
+@@ -20,16 +20,19 @@ pub struct LearnConfig {
+     /// How much of the old counts is kept when a new game is recorded
+     /// (1 = never forget).
+     pub keep: f64,
++    /// The chance per game that the opponent changes the placing habit
++    /// (0 = old layouts lose their say only by `keep`).
++    pub change: f64,
+     /// The random choices of the shooter, with and without a memory.
+     pub mixing: Mixing,
+ }
+ 
+ impl LearnConfig {
+     /// A bot that records but does not use what it recorded.
+-    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0, mixing: Mixing::DEFAULT };
++    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0, change: 0.0, mixing: Mixing::DEFAULT };
+     /// The settings the bot plays with. It forgets 2% per game: after a change
+     /// of habits the old layouts then lose their say sooner.
+-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98, mixing: Mixing::DEFAULT };
++    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98, change: CHANGE, mixing: Mixing::DEFAULT };
+ }
+ 
+ pub struct Learner {
+@@ -45,7 +48,7 @@ impl Learner {
+     /// The shooter for the next game against this opponent.
+     pub fn shooter(&self, seed: u64) -> Box<dyn Shooter> {
+         if self.config.use_layouts {
+-            if let Some(weights) = placement_weights(&self.memory) {
++            if let Some(weights) = placement_weights_with(&self.memory, self.config.change) {
+                 return Box::new(Density::with_weights(weights).mixed(self.config.mixing, seed));
+             }
+         }
+diff --git a/src/memory.rs b/src/memory.rs
+index e78a49e..2ace1ba 100644
+--- a/src/memory.rs
++++ b/src/memory.rs
+@@ -1,7 +1,8 @@
+ //! What the bot remembers about one opponent between games: where the
+ //! opponent puts ships, and where the opponent shoots first.
+ //!
+-//! The memory holds counts only. It is saved as a small text file, one file
++//! The memory holds counts over all games, and the last layouts one by one,
++//! so that a change of habits can be seen. It is saved as a small text file, one file
+ //! per opponent, so that a person can read and delete it.
+ 
+ use crate::engine::{Cell, Fleet, Orientation, Outcome, Placement, ShipKind, CELLS, FLEET};
+@@ -12,6 +13,23 @@ use std::path::Path;
+ /// One way to put a ship: its first cell and its direction.
+ pub type Spot = (Cell, Orientation);
+ 
++/// How many of the last layouts are kept one by one. A change of habit can be
++/// seen as long as it lies among them. After 100 games the ones before it have
++/// faded to an eighth (with 2% per game), so they can do little harm.
++pub const RECENT: usize = 100;
++
++/// One of the last layouts of the opponent.
++#[derive(Clone, Debug, PartialEq)]
++pub struct Recent {
++    /// How much this game still counts. It fades like the counts, which
++    /// include this game with the same weight.
++    pub weight: f64,
++    /// The 17 ship cells.
++    pub cells: u128,
++    /// The spot of each ship in `FLEET` order, when the layout was shown.
++    pub spots: Option<[Spot; 5]>,
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct Memory {
+     /// Games after which the ship cells of the opponent were known. With
+@@ -23,6 +41,8 @@ pub struct Memory {
+     full_layouts: f64,
+     /// How often each ship lay at each spot, in those games.
+     spots: [BTreeMap<Spot, f64>; 5],
++    /// The last layouts, the oldest first, at most `RECENT`.
++    recent: Vec<Recent>,
+     /// Games in which the shots of the opponent were seen.
+     shot_games: f64,
+     /// For each cell, the sum of its places in the opponent's search order
+@@ -39,6 +59,7 @@ impl Default for Memory {
+             ship_cells: [0.0; CELLS],
+             full_layouts: 0.0,
+             spots: Default::default(),
++            recent: Vec::new(),
+             shot_games: 0.0,
+             search_rank: [0.0; CELLS],
+             search_seen: [0.0; CELLS],
+@@ -112,6 +133,8 @@ impl Memory {
+             map.values_mut().for_each(|c| *c *= keep);
+             map.retain(|_, c| *c > 1e-6);
+         }
++        self.recent.iter_mut().for_each(|game| game.weight *= keep);
++        self.recent.retain(|game| game.weight > 1e-6);
+     }
+ 
+     /// Fades what is known of the opponent's shots only.
+@@ -124,10 +147,15 @@ impl Memory {
+ 
+     /// Records the layout of the opponent, shown at the end of a game.
+     pub fn record_layout(&mut self, fleet: &Fleet) {
+-        self.record_ship_cells(fleet.occupied());
++        let ships = fleet.placements();
++        let spots = FLEET.map(|kind| {
++            let ship = ships.iter().find(|p| p.kind == kind).expect("a fleet has every ship");
++            (ship.origin, ship.orientation)
++        });
++        self.record(fleet.occupied(), Some(spots));
+         self.full_layouts += 1.0;
+-        for p in fleet.placements() {
+-            *self.spots[p.kind.index()].entry((p.origin, p.orientation)).or_insert(0.0) += 1.0;
++        for (map, spot) in self.spots.iter_mut().zip(spots) {
++            *map.entry(spot).or_insert(0.0) += 1.0;
+         }
+     }
+ 
+@@ -141,10 +169,18 @@ impl Memory {
+         if cells.count_ones() != 17 {
+             return;
+         }
++        self.record(cells, None);
++    }
++
++    fn record(&mut self, cells: u128, spots: Option<[Spot; 5]>) {
+         self.layouts += 1.0;
+         for cell in Cell::all().filter(|c| cells & c.bit() != 0) {
+             self.ship_cells[cell.index()] += 1.0;
+         }
++        self.recent.push(Recent { weight: 1.0, cells, spots });
++        if self.recent.len() > RECENT {
++            self.recent.remove(0);
++        }
+     }
+ 
+     /// Records the shots of the opponent in one game, in order.
+@@ -186,6 +222,11 @@ impl Memory {
+         self.spots[kind.index()].get(&spot).copied().unwrap_or(0.0)
+     }
+ 
++    /// The last layouts, the oldest first. The counts include them.
++    pub fn recent(&self) -> &[Recent] {
++        &self.recent
++    }
++
+     /// The mean place of this cell in the search of the opponent, or `None`
+     /// when no game says anything about it.
+     pub fn mean_search_rank(&self, cell: Cell) -> Option<f64> {
+@@ -201,17 +242,30 @@ impl Memory {
+ 
+     /// The memory as text.
+     pub fn to_text(&self) -> String {
+-        let mut out = String::from("battleship memory 1\n");
++        let mut out = String::from("battleship memory 2\n");
+         let row = |values: &[f64]| values.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(" ");
+         writeln!(out, "layouts {}", self.layouts).unwrap();
+         writeln!(out, "ship_cells {}", row(&self.ship_cells)).unwrap();
+         writeln!(out, "full_layouts {}", self.full_layouts).unwrap();
++        let letter = |orientation| if orientation == Orientation::Horizontal { 'h' } else { 'v' };
+         for kind in FLEET {
+             for (&(cell, orientation), count) in &self.spots[kind.index()] {
+-                let dir = if orientation == Orientation::Horizontal { 'h' } else { 'v' };
+-                writeln!(out, "spot {kind} {cell} {dir} {count}").unwrap();
++                writeln!(out, "spot {kind} {cell} {} {count}", letter(orientation)).unwrap();
+             }
+         }
++        for game in &self.recent {
++            match &game.spots {
++                Some(spots) => {
++                    write!(out, "recent {}", game.weight).unwrap();
++                    spots.iter().for_each(|&(cell, o)| write!(out, " {cell}:{}", letter(o)).unwrap());
++                }
++                None => {
++                    write!(out, "recent_cells {}", game.weight).unwrap();
++                    Cell::all().filter(|c| game.cells & c.bit() != 0).for_each(|c| write!(out, " {c}").unwrap());
++                }
++            }
++            out.push('\n');
++        }
+         writeln!(out, "shot_games {}", self.shot_games).unwrap();
+         writeln!(out, "search_rank {}", row(&self.search_rank)).unwrap();
+         writeln!(out, "search_seen {}", row(&self.search_seen)).unwrap();
+@@ -220,14 +274,19 @@ impl Memory {
+ 
+     /// Reads a memory from text. Says which line is wrong.
+     ///
++    /// Version 1 has no `recent` lines. Such a file loads with its counts
++    /// and without single layouts; the next games add them.
++    ///
+     /// Every fixed line must be there exactly once, each spot must fit on
+     /// the board, and the counts must agree with each other. A file that was
+     /// cut off or edited badly is refused and not silently repaired.
+     pub fn from_text(text: &str) -> Result<Memory, String> {
+         let mut lines = text.lines();
+-        if lines.next() != Some("battleship memory 1") {
+-            return Err("not a battleship memory file (version 1)".to_string());
+-        }
++        let version = match lines.next() {
++            Some("battleship memory 1") => 1,
++            Some("battleship memory 2") => 2,
++            _ => return Err("not a battleship memory file (version 1 or 2)".to_string()),
++        };
+         let mut memory = Memory::new();
+         let start = |line: &str| line.chars().take(20).collect::<String>();
+         let number = |word: &str, line: &str| -> Result<f64, String> {
+@@ -246,6 +305,11 @@ impl Memory {
+             }
+             Ok(out)
+         };
++        let direction = |word: &str, line: &str| match word {
++            "h" => Ok(Orientation::Horizontal),
++            "v" => Ok(Orientation::Vertical),
++            _ => Err(format!("bad direction in {line:?}")),
++        };
+         const FIXED: [&str; 6] = ["layouts", "ship_cells", "full_layouts", "shot_games", "search_rank", "search_seen"];
+         let mut seen = [false; 6];
+         for line in lines.filter(|l| !l.trim().is_empty()) {
+@@ -265,11 +329,7 @@ impl Memory {
+                 ["spot", kind, cell, dir, count] => {
+                     let kind = FLEET.into_iter().find(|k| k.name() == kind).ok_or(format!("bad ship in {line:?}"))?;
+                     let origin = Cell::parse(cell).ok_or(format!("bad cell in {line:?}"))?;
+-                    let orientation = match dir {
+-                        "h" => Orientation::Horizontal,
+-                        "v" => Orientation::Vertical,
+-                        _ => return Err(format!("bad direction in {line:?}")),
+-                    };
++                    let orientation = direction(dir, line)?;
+                     if (Placement { kind, origin, orientation }).mask().is_none() {
+                         return Err(format!("the ship leaves the board in {line:?}"));
+                     }
+@@ -278,6 +338,24 @@ impl Memory {
+                         return Err(format!("the spot is there twice: {line:?}"));
+                     }
+                 }
++                ["recent", weight, ref ships @ ..] if version == 2 && ships.len() == 5 => {
++                    let mut spots = [(Cell::parse("A1").expect("a cell"), Orientation::Horizontal); 5];
++                    let mut cells = 0u128;
++                    for ((spot, kind), word) in spots.iter_mut().zip(FLEET).zip(ships) {
++                        let (cell, dir) = word.split_once(':').ok_or(format!("bad ship in {line:?}"))?;
++                        *spot = (Cell::parse(cell).ok_or(format!("bad cell in {line:?}"))?, direction(dir, line)?);
++                        let mask = Placement { kind, origin: spot.0, orientation: spot.1 }.mask();
++                        cells |= mask.ok_or(format!("the ship leaves the board in {line:?}"))?;
++                    }
++                    memory.recent.push(Recent { weight: number(weight, line)?, cells, spots: Some(spots) });
++                }
++                ["recent_cells", weight, ref words @ ..] if version == 2 => {
++                    let mut cells = 0u128;
++                    for word in words {
++                        cells |= Cell::parse(word).ok_or(format!("bad cell in {line:?}"))?.bit();
++                    }
++                    memory.recent.push(Recent { weight: number(weight, line)?, cells, spots: None });
++                }
+                 _ => return Err(format!("unknown line starting {:?}", start(line))),
+             }
+         }
+@@ -298,6 +376,30 @@ impl Memory {
+         if memory.full_layouts > memory.layouts + 1e-6 {
+             return Err("full_layouts is larger than layouts".to_string());
+         }
++        // The counts include the last layouts, so they cannot be smaller.
++        if memory.recent.len() > RECENT {
++            return Err(format!("more than {RECENT} recent layouts"));
++        }
++        if memory.recent.iter().any(|game| game.cells.count_ones() != 17) {
++            return Err("a recent layout does not have 17 cells".to_string());
++        }
++        let mut rest = memory.clone();
++        let mut lowest = 0.0f64;
++        for game in &memory.recent {
++            rest.layouts -= game.weight;
++            for cell in Cell::all().filter(|c| game.cells & c.bit() != 0) {
++                rest.ship_cells[cell.index()] -= game.weight;
++            }
++            for (map, spot) in rest.spots.iter_mut().zip(game.spots.iter().flatten()) {
++                *map.entry(*spot).or_insert(0.0) -= game.weight;
++            }
++        }
++        for left in rest.ship_cells.iter().chain(rest.spots.iter().flat_map(|m| m.values())).chain([&rest.layouts]) {
++            lowest = lowest.min(*left);
++        }
++        if lowest < -1e-6 * (1.0 + memory.layouts) {
++            return Err("the recent layouts are not part of the counts".to_string());
++        }
+         Ok(memory)
+     }
+ 
+diff --git a/tests/changes.rs b/tests/changes.rs
+new file mode 100644
+index 0000000..c384ca3
+--- /dev/null
++++ b/tests/changes.rs
+@@ -0,0 +1,190 @@
++//! Tests for opponents who change their placing habit.
++
++use battleship::engine::layout::placements;
++use battleship::engine::{Fleet, SIZE};
++use battleship::habits::{placement_weights_with, trusted_games, CHANGE};
++use battleship::memory::{Memory, RECENT};
++use battleship::opponent::Opponent;
++use rand::rngs::StdRng;
++use rand::SeedableRng;
++
++/// How much better the weights foretell this layout than no weights do, as a
++/// logarithm summed over the ships.
++fn log_score(memory: &Memory, change: f64, next: &Fleet) -> f64 {
++    let Some(weights) = placement_weights_with(memory, change) else { return 0.0 };
++    next.placements()
++        .iter()
++        .map(|p| {
++            let masks = placements(SIZE, SIZE, p.kind.len());
++            let at = masks.iter().position(|m| Some(*m) == p.mask()).expect("a legal place");
++            weights[p.kind.index()][at].ln()
++        })
++        .sum()
++}
++
++/// Series of 25 games with one habit and then 25 with another, without
++/// shooting: a quick look at what the weights know, with far less noise than
++/// the shots. `cargo test --release --test changes -- --ignored --nocapture`.
++/// Change 0 is the memory without a test for a change.
++#[test]
++#[ignore = "a measurement"]
++fn log_scores_around_a_change() {
++    let changes = [0.0, CHANGE];
++    let series = 40;
++    let pairs = [
++        ("edges", "centre"),
++        ("centre", "edges"),
++        ("corner", "edges"),
++        ("edges", "none"),
++        ("none", "edges"),
++        ("edges", "edges"),
++        ("centre", "centre"),
++        ("corner", "corner"),
++        ("favourites", "favourites"),
++        ("none", "none"),
++    ];
++    println!("mean log score by the first game of each block, then the games trusted after games 25, 28, 30, 35, 50");
++    println!("{:<22} change | {}", "habits", [1, 6, 11, 16, 21, 26, 31, 36, 41, 46].map(|g| format!("{g:>7}")).join(""));
++    for (first, later) in pairs {
++        for &change in &changes {
++            let one = |s: u64| {
++                let mut rng = StdRng::seed_from_u64(77_000 + s);
++                let (a, b) = (Opponent::new(first, s).unwrap(), Opponent::new(later, s).unwrap());
++                let mut memory = Memory::new();
++                let (mut scores, mut trusted) = ([0.0; 10], [0.0; 51]);
++                for game in 0..50 {
++                    let fleet = if game < 25 { a.place(0, &mut rng) } else { b.place(0, &mut rng) };
++                    scores[game / 5] += log_score(&memory, change, &fleet) / 5.0;
++                    memory.fade(0.98);
++                    memory.record_layout(&fleet);
++                    trusted[game + 1] = trusted_games(&memory, change);
++                }
++                (scores, trusted)
++            };
++            let one = &one;
++            let results: Vec<([f64; 10], [f64; 51])> = std::thread::scope(|scope| {
++                let threads: Vec<_> = (0..4).map(|t| scope.spawn(move || (t..series).step_by(4).map(one).collect::<Vec<_>>())).collect();
++                threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
++            });
++            let mean = |of: &dyn Fn(&([f64; 10], [f64; 51])) -> f64| results.iter().map(of).sum::<f64>() / series as f64;
++            let scores: String = (0..10).map(|i| format!("{:>+7.2}", mean(&|r| r.0[i]))).collect();
++            let trusted: String = [25, 28, 30, 35, 50].map(|g| format!("{:>6.1}", mean(&|r| r.1[g]))).join("");
++            println!("{:<22} {change:<6} | {scores} | {trusted}", format!("{first} {later}"));
++        }
++    }
++}
++
++/// A memory of 25 games with the first habit and `later` games with the
++/// second, faded as in play.
++fn changed_memory(first: &str, second: &str, personality: u64, later: usize) -> Memory {
++    let mut rng = StdRng::seed_from_u64(personality);
++    let (a, b) = (Opponent::new(first, personality).unwrap(), Opponent::new(second, personality).unwrap());
++    let mut memory = Memory::new();
++    for game in 0..25 + later {
++        memory.fade(0.98);
++        memory.record_layout(&if game < 25 { &a } else { &b }.place(0, &mut rng));
++    }
++    memory
++}
++
++#[test]
++fn a_change_of_habit_is_seen_and_a_steady_habit_is_not_forgotten() {
++    let series = 40;
++    let forgets = |first: &str, second: &str| {
++        let forgot = |p: &u64| {
++            let memory = changed_memory(first, second, *p, 15);
++            trusted_games(&memory, CHANGE) < 0.8 * memory.layouts()
++        };
++        (0..series).filter(forgot).count()
++    };
++    for (first, second) in [("edges", "centre"), ("centre", "edges")] {
++        assert!(forgets(first, second) >= 30, "{first} to {second}: {}", forgets(first, second));
++    }
++    for kind in ["none", "edges", "centre", "corner"] {
++        assert!(forgets(kind, kind) <= 4, "{kind}: {}", forgets(kind, kind));
++    }
++    // After the change the weights fit the new habit better than all layouts do.
++    let opponent = Opponent::new("centre", 0).unwrap();
++    let mut rng = StdRng::seed_from_u64(99);
++    let (mut with, mut without) = (0.0, 0.0);
++    for p in 0..series {
++        let memory = changed_memory("edges", "centre", p, 15);
++        for _ in 0..5 {
++            let next = opponent.place(0, &mut rng);
++            with += log_score(&memory, CHANGE, &next);
++            without += log_score(&memory, 0.0, &next);
++        }
++    }
++    assert!(with > without + 0.1 * 5.0 * series as f64, "{with} {without}");
++}
++
++/// The memory as version 1 of the format wrote it.
++fn version_1(memory: &Memory) -> String {
++    let text = memory.to_text().replacen("battleship memory 2", "battleship memory 1", 1);
++    text.lines().filter(|l| !l.starts_with("recent")).map(|l| format!("{l}\n")).collect()
++}
++
++#[test]
++fn without_a_test_for_a_change_or_without_single_layouts_every_layout_counts() {
++    let memory = changed_memory("edges", "centre", 1, 25);
++    assert_eq!(trusted_games(&memory, 0.0), memory.layouts());
++    // A version 1 file holds no single layouts: it is read as before.
++    let old = Memory::from_text(&version_1(&memory)).unwrap();
++    assert!(old.recent().is_empty());
++    assert_eq!(trusted_games(&old, CHANGE), old.layouts());
++    assert_eq!(placement_weights_with(&old, CHANGE), placement_weights_with(&memory, 0.0));
++    // One layout is no change of habit, and an empty memory is no error.
++    let mut one = Memory::new();
++    assert_eq!(trusted_games(&one, CHANGE), 0.0);
++    one.record_layout(&Fleet::random(&mut StdRng::seed_from_u64(1)));
++    assert_eq!(trusted_games(&one, CHANGE), 1.0);
++}
++
++#[test]
++fn an_old_memory_goes_on_with_new_games() {
++    // An old file of an opponent on the border, who then moves to the middle.
++    let mut memory = Memory::from_text(&version_1(&changed_memory("edges", "edges", 3, 0))).unwrap();
++    let opponent = Opponent::new("centre", 3).unwrap();
++    let mut rng = StdRng::seed_from_u64(3);
++    for _ in 0..25 {
++        memory.fade(0.98);
++        memory.record_layout(&opponent.place(0, &mut rng));
++        assert_eq!(Memory::from_text(&memory.to_text()).unwrap(), memory);
++    }
++    assert_eq!(memory.recent().len(), 25);
++    // The old counts have no say any more, and they are still in the file.
++    let new: f64 = memory.recent().iter().map(|g| g.weight).sum();
++    assert!(trusted_games(&memory, CHANGE) <= new + 1e-6, "{} of {}", trusted_games(&memory, CHANGE), memory.layouts());
++    assert!(memory.layouts() > new + 5.0);
++}
++
++#[test]
++fn the_window_of_single_layouts_has_an_end() {
++    let memory = changed_memory("edges", "centre", 2, 200);
++    assert_eq!(memory.recent().len(), RECENT);
++    assert!(memory.layouts() > memory.recent().iter().map(|g| g.weight).sum::<f64>());
++    assert_eq!(Memory::from_text(&memory.to_text()).unwrap(), memory);
++    assert!(placement_weights_with(&memory, CHANGE).is_some());
++}
++
++/// The time to make the weights with a full window, the slowest case:
++/// `cargo test --release --test changes speed -- --ignored --nocapture`.
++#[test]
++#[ignore = "a measurement; run it alone on an idle machine"]
++fn speed_with_a_full_window() {
++    let mut times = Vec::new();
++    for (first, second) in [("none", "none"), ("edges", "centre"), ("corner", "edges"), ("favourites", "favourites")] {
++        for personality in 0..50 {
++            let memory = changed_memory(first, second, personality, 100);
++            for _ in 0..5 {
++                let start = std::time::Instant::now();
++                std::hint::black_box(placement_weights_with(&memory, CHANGE));
++                times.push(start.elapsed());
++            }
++        }
++    }
++    times.sort();
++    let (p95, max) = (times[times.len() * 95 / 100], times[times.len() - 1]);
++    println!("weights from {RECENT} single layouts: n {}  p95 {p95:.1?}  max {max:.1?}", times.len());
++    assert!(max < std::time::Duration::from_millis(100));
++}
+diff --git a/tests/memory.rs b/tests/memory.rs
+index e0bb82c..c10de96 100644
+--- a/tests/memory.rs
++++ b/tests/memory.rs
+@@ -256,3 +256,61 @@ fn the_summary_is_short_after_fading() {
+     }
+     assert_eq!(memory.summary(), "2.9 layouts (2.9 ship by ship) and the shots of 0 games (older games count less)");
+ }
++
++#[test]
++fn a_version_1_file_still_loads() {
++    // Written out by hand, as the program before turn 007 saved one game.
++    let row = |cells: &str, value: &str| {
++        let words: Vec<&str> = Cell::all().map(|x| if cells.split(' ').any(|name| c(name) == x) { value } else { "0" }).collect();
++        words.join(" ")
++    };
++    let lines = [
++        "battleship memory 1".to_string(),
++        "layouts 0.98".to_string(),
++        format!("ship_cells {}", row("A1 B1 C1 D1 E1 A2 B2 C2 D2 A3 B3 C3 A4 B4 C4 A5 B5", "0.98")),
++        "full_layouts 0.98".to_string(),
++        "spot carrier A1 h 0.98".to_string(),
++        "spot battleship A2 h 0.98".to_string(),
++        "spot cruiser A3 h 0.98".to_string(),
++        "spot submarine A4 h 0.98".to_string(),
++        "spot destroyer A5 h 0.98".to_string(),
++        "shot_games 1".to_string(),
++        format!("search_rank {}", row("J10", "1")),
++        format!("search_seen {}", row("J10", "1")),
++    ];
++    let text = lines.join("\n") + "\n";
++    let mut memory = Memory::from_text(&text).unwrap();
++    assert_eq!((memory.layouts(), memory.full_layouts(), memory.shot_games()), (0.98, 0.98, 1.0));
++    assert_eq!(memory.spot_count(ShipKind::Cruiser, (c("A3"), Orientation::Horizontal)), 0.98);
++    assert_eq!(memory.mean_search_rank(c("J10")), Some(1.0));
++    assert!(memory.recent().is_empty());
++    // It is saved as version 2, and new games add single layouts.
++    memory.record_layout(&parse_fleet(STACKED).unwrap());
++    assert!(memory.to_text().starts_with("battleship memory 2\n"));
++    assert_eq!(memory.recent().len(), 1);
++    assert_eq!(Memory::from_text(&memory.to_text()).unwrap(), memory);
++    // Version 1 never had single layouts.
++    assert!(Memory::from_text(&format!("{text}recent 0.5 A1:h A2:h A3:h A4:h A5:h\n")).is_err());
++}
++
++#[test]
++fn single_layouts_that_do_not_fit_are_refused() {
++    let fleet = parse_fleet(STACKED).unwrap();
++    let mut memory = Memory::new();
++    memory.record_layout(&fleet);
++    memory.record_ship_cells(fleet.occupied());
++    let text = memory.to_text();
++    let bad = |from: &str, to: &str| {
++        assert!(text.contains(from), "{from:?} in {text}");
++        Memory::from_text(&text.replace(from, to)).unwrap_err()
++    };
++    assert!(bad("recent 1 A1:h", "recent 1 J10:h").contains("leaves the board"));
++    assert!(bad("recent 1 A1:h", "recent 1 A1:x").contains("bad direction"));
++    assert!(bad("recent 1 A1:h", "recent 1 A1").contains("bad ship"));
++    assert!(bad("recent 1 A1:h", "recent -1 A1:h").contains("bad number"));
++    assert!(bad("recent 1 A1:h", "recent 9 A1:h").contains("not part of the counts"));
++    assert!(bad("recent 1 A1:h", "recent 1 F1:h").contains("not part of the counts"));
++    assert!(bad("recent 1 A1:h", "recent 1 A2:h").contains("17 cells"));
++    assert!(bad("recent_cells 1 A1 ", "recent_cells 1 ").contains("17 cells"));
++    assert!(bad("recent 1 A1:h A2:h", "recent 1 A1:h").contains("unknown line"));
++}

@@ -1,0 +1,740 @@
+diff --git a/src/cli/learn.rs b/src/cli/learn.rs
+index 3c65c72..12355a2 100644
+--- a/src/cli/learn.rs
++++ b/src/cli/learn.rs
+@@ -1,4 +1,5 @@
+ use super::Args;
++use crate::hiding::Score;
+ use crate::learnbench::{mean_se, run, SeriesResult};
+ use crate::learner::LearnConfig;
+ use crate::opponent::{KINDS, SWITCH_AT};
+@@ -26,7 +27,16 @@ pub fn run_command(mut args: Args) -> Result<(), String> {
+     if args.take_flag("no-shots")? {
+         with.use_shots = false;
+     }
++    with.hiding.draws = args.take("draws", with.hiding.draws)?;
++    with.hiding.gate = args.take("gate", with.hiding.gate)?;
++    with.hiding.jitter = args.take("jitter", with.hiding.jitter)?;
++    if let Some(name) = args.take_text("score")? {
++        with.hiding.score = Score::by_name(&name).ok_or("--score must be cells, ships, last, replay or replay-any")?;
++    }
+     args.finish()?;
++    if with.hiding.draws == 0 || !with.hiding.gate.is_finite() || !(0.0..=100.0).contains(&with.hiding.jitter) {
++        return Err("--draws must be at least 1, --gate a finite number, and --jitter from 0 to 100".to_string());
++    }
+     if !(0.0..=1.0).contains(&with.keep) {
+         return Err("--keep must be a number from 0 to 1".to_string());
+     }
+diff --git a/src/cli/mod.rs b/src/cli/mod.rs
+index 612e40e..fb2c5c1 100644
+--- a/src/cli/mod.rs
++++ b/src/cli/mod.rs
+@@ -35,6 +35,8 @@ Commands:
+             --opponents a,b,c (default all)  --threads N
+             --keep X (share of old counts kept per game, default 0.98)
+             --no-layouts / --no-shots (switch one use of the memory off)
++            --draws N  --score cells|ships|last|replay|replay-any  --jitter X  --gate X
++                    (how the bot places its ships, see src/hiding.rs)
+   opponents   List the simulated opponents
+   strategies  List the strategies
+   heatmap   How often each cell holds a ship in a random layout
+diff --git a/src/hiding.rs b/src/hiding.rs
+new file mode 100644
+index 0000000..c26120e
+--- /dev/null
++++ b/src/hiding.rs
+@@ -0,0 +1,194 @@
++//! Places the bot's ships where one opponent searches late.
++//!
++//! The memory holds the mean place of each cell in the search of the
++//! opponent. If the search has a pattern, the bot draws several uniform
++//! layouts and keeps the one that this opponent should need most shots for.
++//! If it has no pattern, there is nothing to use, and the bot places as a bot
++//! without a memory does.
++
++use crate::engine::layout::{placements, sample_uniform_from};
++use crate::engine::{Cell, Fleet, CELLS, FLEET, SIZE};
++use crate::memory::Memory;
++use rand::{Rng, RngCore};
++
++/// How a drawn layout is judged. Higher is better for the bot.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub enum Score {
++    /// The mean place of the 17 ship cells in the search.
++    Cells,
++    /// The place at which the search meets a ship, as a mean over the ships.
++    Ships,
++    /// The place at which the search meets the last ship.
++    Last,
++    /// The shots of a player who searches in the remembered order and
++    /// shoots at a random cell around the open hits after each hit. It
++    /// assumes nothing about how this opponent follows a hit.
++    ReplayAny,
++    /// The same, but the player goes around the newest hit first, in a fixed
++    /// order. The simulated searchers do exactly that, and the memory does not
++    /// say so: this is knowledge a player would not have. For comparison only.
++    Replay,
++}
++
++impl Score {
++    pub fn by_name(name: &str) -> Option<Score> {
++        Some(match name {
++            "cells" => Score::Cells,
++            "ships" => Score::Ships,
++            "last" => Score::Last,
++            "replay" => Score::Replay,
++            "replay-any" => Score::ReplayAny,
++            _ => return None,
++        })
++    }
++}
++
++/// The settings of the placement.
++#[derive(Copy, Clone, Debug, PartialEq)]
++pub struct Hiding {
++    /// How many uniform layouts to choose from. More draws lean harder on
++    /// the memory, and make the bot easier to predict.
++    pub draws: usize,
++    pub score: Score,
++    /// The remembered places are shifted at random by up to this many places,
++    /// anew in every game, so that the bot does not always pick the same cells.
++    pub jitter: f64,
++    /// The [`pattern`] from which on the search counts as a habit.
++    pub gate: f64,
++}
++
++impl Hiding {
++    /// The gate: random players without any habit stayed under 700 in 1,000
++    /// series of 50 games with `keep` 0.98 (`noise_numbers` in `tests/placement.rs`). A scanner
++    /// passes it after about 5 games.
++    pub const DEFAULT: Hiding = Hiding { draws: 20, score: Score::ReplayAny, jitter: 3.0, gate: 700.0 };
++}
++
++/// Games that a cell needs before its own mean place counts as much as the
++/// mean place of the whole board.
++const PRIOR_GAMES: f64 = 1.0;
++
++/// How strongly the places of the cells differ, over all games together.
++///
++/// This is the mean square between cells of an analysis of variance: for each
++/// cell, the squared distance of its mean place from the mean of its colour,
++/// times the games it was seen in, over the degrees of freedom. When every
++/// game has a new order, the means draw together as fast as the games add up,
++/// and the number stays near the variance within one game, whatever the
++/// number of games. With a fixed order it grows with every game.
++///
++/// The two colours of the board (as on a chess board) are compared only
++/// within themselves. Every ship covers both, so an opponent who only prefers
++/// one colour leaves nothing to hide behind.
++pub fn pattern(memory: &Memory) -> f64 {
++    let mut square = 0.0;
++    let mut freedom = 0.0;
++    for colour in 0..2 {
++        let cells: Vec<(f64, f64)> = Cell::all()
++            .filter(|c| (c.row() + c.col()) % 2 == colour)
++            .filter_map(|c| Some((memory.search_games(c), memory.mean_search_rank(c)?)))
++            .collect();
++        let games: f64 = cells.iter().map(|(n, _)| n).sum();
++        if cells.len() < 2 || games <= 0.0 {
++            continue;
++        }
++        let mean = cells.iter().map(|(n, rank)| n * rank).sum::<f64>() / games;
++        square += cells.iter().map(|(n, rank)| n * (rank - mean).powi(2)).sum::<f64>();
++        freedom += cells.len() as f64 - 1.0;
++    }
++    if freedom > 0.0 {
++        square / freedom
++    } else {
++        0.0
++    }
++}
++
++/// The remembered place of each cell in the search. Cells seen in few games
++/// are pulled to the mean of the board; a cell never seen gets that mean.
++fn places(memory: &Memory) -> [f64; CELLS] {
++    let seen: Vec<(f64, f64)> =
++        Cell::all().filter_map(|c| Some((memory.search_games(c), memory.mean_search_rank(c)?))).collect();
++    let games: f64 = seen.iter().map(|(n, _)| n).sum();
++    let mean = seen.iter().map(|(n, rank)| n * rank).sum::<f64>() / games.max(f64::MIN_POSITIVE);
++    let mut out = [mean; CELLS];
++    for cell in Cell::all() {
++        if let Some(rank) = memory.mean_search_rank(cell) {
++            let n = memory.search_games(cell);
++            out[cell.index()] = (n * rank + PRIOR_GAMES * mean) / (n + PRIOR_GAMES);
++        }
++    }
++    out
++}
++
++/// A layout for the next game against this opponent. Always legal.
++pub fn place(memory: &Memory, hiding: Hiding, rng: &mut dyn RngCore) -> Fleet {
++    if hiding.draws < 2 || pattern(memory) < hiding.gate {
++        return Fleet::random(rng);
++    }
++    let mut places = places(memory);
++    if hiding.jitter > 0.0 {
++        places.iter_mut().for_each(|p| *p += rng.gen_range(-hiding.jitter..=hiding.jitter));
++    }
++    // The replay needs an order; cells with the same place go in random order.
++    let mut order: Vec<(f64, u32, Cell)> = Cell::all().map(|c| (places[c.index()], rng.gen(), c)).collect();
++    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
++    let order: Vec<Cell> = order.into_iter().map(|(_, _, c)| c).collect();
++
++    let options = FLEET.map(|kind| placements(SIZE, SIZE, kind.len()));
++    let mut best: Option<(f64, Vec<u128>)> = None;
++    for _ in 0..hiding.draws {
++        let ships = sample_uniform_from(&options, rng);
++        let value = match hiding.score {
++            Score::Cells => ships.iter().flat_map(|&s| cells_of(s)).map(|c| places[c.index()]).sum::<f64>(),
++            Score::Ships => ships.iter().map(|&s| met_at(s, &places)).sum::<f64>(),
++            Score::Last => ships.iter().map(|&s| met_at(s, &places)).fold(0.0, f64::max),
++            Score::Replay => replay(&ships, &order, None) as f64,
++            Score::ReplayAny => replay(&ships, &order, Some(&mut *rng)) as f64,
++        };
++        if best.as_ref().map_or(true, |(most, _)| value > *most) {
++            best = Some((value, ships));
++        }
++    }
++    Fleet::from_masks(&best.expect("at least one draw").1)
++}
++
++fn cells_of(mask: u128) -> impl Iterator<Item = Cell> {
++    Cell::all().filter(move |c| mask & c.bit() != 0)
++}
++
++/// The place in the search at which a ship is met: its earliest cell.
++fn met_at(ship: u128, places: &[f64; CELLS]) -> f64 {
++    cells_of(ship).map(|c| places[c.index()]).fold(f64::INFINITY, f64::min)
++}
++
++/// Shots to sink the layout for a player who searches in this order and
++/// shoots around each hit until every ship that was hit is sunk. With `any`,
++/// the shots around the hits are drawn at random.
++fn replay(ships: &[u128], order: &[Cell], mut any: Option<&mut dyn RngCore>) -> usize {
++    let occupied = ships.iter().fold(0, |all, ship| all | ship);
++    let mut shot = 0u128;
++    let mut open: Vec<Cell> = Vec::new();
++    let mut search = order.iter();
++    while occupied & !shot != 0 {
++        let mut around = open.iter().rev().flat_map(|c| c.neighbors()).filter(|c| shot & c.bit() == 0);
++        let near = match any.as_mut() {
++            None => around.next(),
++            Some(rng) => {
++                let cells: Vec<Cell> = around.collect();
++                (!cells.is_empty()).then(|| cells[rng.gen_range(0..cells.len())])
++            }
++        };
++        let Some(cell) = near.or_else(|| search.by_ref().copied().find(|c| shot & c.bit() == 0)) else {
++            break;
++        };
++        shot |= cell.bit();
++        if occupied & cell.bit() != 0 {
++            open.push(cell);
++            let whole = |ship: &u128| ship & shot == 0 || ship & !shot == 0;
++            if ships.iter().all(whole) {
++                open.clear();
++            }
++        }
++    }
++    shot.count_ones() as usize
++}
+diff --git a/src/learner.rs b/src/learner.rs
+index daa9209..3444462 100644
+--- a/src/learner.rs
++++ b/src/learner.rs
+@@ -3,6 +3,7 @@
+ 
+ use crate::engine::{Cell, Fleet, Outcome};
+ use crate::habits::placement_weights;
++use crate::hiding::{self, Hiding};
+ use crate::memory::Memory;
+ use crate::strategy::{by_name, Density, Shooter, DEFAULT};
+ use rand::RngCore;
+@@ -14,6 +15,8 @@ pub struct LearnConfig {
+     pub use_layouts: bool,
+     /// Use the remembered search of the opponent when placing ships.
+     pub use_shots: bool,
++    /// How a layout is chosen from the remembered search.
++    pub hiding: Hiding,
+     /// How much of the old counts is kept when a new game is recorded
+     /// (1 = never forget).
+     pub keep: f64,
+@@ -21,10 +24,10 @@ pub struct LearnConfig {
+ 
+ impl LearnConfig {
+     /// A bot that records but does not use what it recorded.
+-    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, keep: 1.0 };
++    pub const OFF: LearnConfig = LearnConfig { use_layouts: false, use_shots: false, hiding: Hiding::DEFAULT, keep: 1.0 };
+     /// The settings the bot plays with. It forgets 2% per game: after a change
+     /// of habits the old layouts then lose their say sooner.
+-    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, keep: 0.98 };
++    pub const ON: LearnConfig = LearnConfig { use_layouts: true, use_shots: true, hiding: Hiding::DEFAULT, keep: 0.98 };
+ }
+ 
+ pub struct Learner {
+@@ -49,7 +52,11 @@ impl Learner {
+ 
+     /// The bot's layout for the next game against this opponent.
+     pub fn place(&self, rng: &mut dyn RngCore) -> Fleet {
+-        Fleet::random(rng)
++        if self.config.use_shots {
++            hiding::place(&self.memory, self.config.hiding, rng)
++        } else {
++            Fleet::random(rng)
++        }
+     }
+ 
+     /// Records a finished game: the layout of the opponent, shown at the
+diff --git a/src/lib.rs b/src/lib.rs
+index 4a7055b..8a2d07a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,6 +7,7 @@
+ //! - [`bot`] plays one side of a full game.
+ //! - [`memory`] remembers an opponent between games.
+ //! - [`habits`] turns that memory into a weight for each place of a ship.
++//! - [`hiding`] places ships where an opponent searches late.
+ //! - [`learner`] is the bot that uses its memory.
+ //! - [`opponent`] holds simulated opponents with habits.
+ //! - [`learnbench`] measures what the memory is worth.
+@@ -20,6 +21,7 @@ pub mod bot;
+ pub mod cli;
+ pub mod engine;
+ pub mod habits;
++pub mod hiding;
+ pub mod learnbench;
+ pub mod learner;
+ pub mod memory;
+diff --git a/tests/placement.rs b/tests/placement.rs
+new file mode 100644
+index 0000000..8f1cba9
+--- /dev/null
++++ b/tests/placement.rs
+@@ -0,0 +1,427 @@
++//! Placing the bot's ships with a memory of the opponent's search.
++
++use battleship::arena::{play_solo, play_solo_traced};
++use battleship::engine::{Cell, Fleet, Outcome, CELLS};
++use battleship::hiding::{pattern, Hiding, Score};
++use battleship::learnbench::{decide, mean_se, play_series};
++use battleship::learner::{LearnConfig, Learner};
++use battleship::memory::Memory;
++use battleship::opponent::{Opponent, KINDS};
++use battleship::strategy::{Knowledge, Shooter};
++use rand::rngs::StdRng;
++use rand::seq::SliceRandom;
++use rand::{Rng, SeedableRng};
++
++const SHOTS_ONLY: LearnConfig = LearnConfig { use_layouts: false, ..LearnConfig::ON };
++
++/// A learner after `games` games against this opponent, as in the benchmark:
++/// it sees the shots until the game is decided. Calls `each` after every game.
++fn after(kind: &str, personality: u64, games: usize, config: LearnConfig, mut each: impl FnMut(usize, &Learner)) -> Learner {
++    let opponent = Opponent::new(kind, personality).unwrap();
++    let mut rng = StdRng::seed_from_u64(personality);
++    let mut learner = Learner::new(Memory::new(), config);
++    for game in 0..games {
++        let theirs = opponent.place(game, &mut rng);
++        let ours = learner.place(&mut rng);
++        let (bot, _) = play_solo_traced(learner.shooter(1).as_mut(), theirs.clone());
++        let (opp, shots) = play_solo_traced(opponent.shooter(personality * 1000 + game as u64).as_mut(), ours);
++        let (_, seen) = decide(bot.shots, opp.shots, game % 2 == 0);
++        learner.observe(&theirs, &shots[..seen]);
++        each(game + 1, &learner);
++    }
++    learner
++}
++
++/// A player without a habit that the benchmark does not have: a new random
++/// order in every game, either over the whole board or always with the same
++/// colour first. Shoots around open hits.
++struct Noise {
++    order: Vec<Cell>,
++}
++
++impl Noise {
++    fn new(same_colour_first: bool, rng: &mut StdRng) -> Noise {
++        let mut order: Vec<Cell> = Cell::all().collect();
++        order.shuffle(rng);
++        if same_colour_first {
++            order.sort_by_key(|c| (c.row() + c.col()) % 2);
++        }
++        Noise { order }
++    }
++}
++
++impl Shooter for Noise {
++    fn next_shot(&mut self, knowledge: &Knowledge) -> Cell {
++        let hits: Vec<Cell> = knowledge.history().iter().filter(|(_, o)| o.is_hit()).map(|(c, _)| *c).collect();
++        let sunk = knowledge.history().iter().rev().take(1).any(|(_, o)| matches!(o, Outcome::Sunk(_)));
++        let near = hits.last().filter(|_| !sunk).and_then(|c| c.neighbors().find(|n| !knowledge.is_shot(*n)));
++        near.or_else(|| self.order.iter().copied().find(|c| !knowledge.is_shot(*c))).unwrap()
++    }
++}
++
++/// The highest `pattern` in 50 games against a [`Noise`] player. With
++/// `whole_games` the bot sees every shot up to the last one.
++fn highest_noise(seed: u64, same_colour_first: bool, whole_games: bool, keep: f64) -> f64 {
++    let mut rng = StdRng::seed_from_u64(seed);
++    let mut memory = Memory::new();
++    let mut highest = 0.0f64;
++    for _ in 0..50 {
++        let mut shooter = Noise::new(same_colour_first, &mut rng);
++        let (_, shots) = play_solo_traced(&mut shooter, Fleet::random(&mut rng));
++        let seen = if whole_games { shots.len() } else { shots.len().min(rng.gen_range(30..=58)) };
++        memory.fade(keep);
++        memory.record_shots(&shots[..seen]);
++        highest = highest.max(pattern(&memory));
++    }
++    highest
++}
++
++/// `cargo test --release --test placement noise_numbers -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn noise_numbers() {
++    for same_colour_first in [false, true] {
++        for whole_games in [false, true] {
++            for keep in [0.98, 1.0] {
++                let mut v = parallel(1000, |p| highest_noise(p as u64, same_colour_first, whole_games, keep));
++                v.sort_by(f64::total_cmp);
++                let over = |gate: f64| v.iter().filter(|x| **x >= gate).count();
++                println!(
++                    "same colour first {same_colour_first:<5} whole games {whole_games:<5} keep {keep}: highest of 50 games: median {:.0} p99 {:.0} max {:.0}; series over 400: {}, 500: {}, 600: {}, 700: {} of 1000",
++                    v[500], v[990], v[999], over(400.0), over(500.0), over(600.0), over(700.0)
++                );
++            }
++        }
++    }
++}
++
++/// How much of the gain is the memory of this opponent, and how much is a
++/// kind of layout that is hard for everybody: the same placement with the
++/// memory of another opponent.
++/// `cargo test --release --test placement memory_or_shape -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn memory_or_shape() {
++    for (kind, other) in [("scanner", "scanner"), ("density", "scanner"), ("none", "scanner"), ("none", "density")] {
++        let rows = parallel(800, |p| {
++            let p = p as u64;
++            let own = after(kind, p, 30, SHOTS_ONLY, |_, _| ());
++            let wrong = after(other, p + 5000, 30, SHOTS_ONLY, |_, _| ());
++            let plain = Learner::new(Memory::new(), SHOTS_ONLY);
++            let opponent = Opponent::new(kind, p).unwrap();
++            [&plain, &wrong, &own].map(|learner| {
++                let mut rng = StdRng::seed_from_u64(p + 31_000);
++                (0..25).map(|g| play_solo(opponent.shooter(p * 100 + g).as_mut(), learner.place(&mut rng)).shots as f64).sum::<f64>() / 25.0
++            })
++        });
++        let gain = |i: usize| mean_se(&rows.iter().map(|r| r[i] - r[0]).collect::<Vec<_>>());
++        let ((wrong, wrong_se), (own, own_se)) = (gain(1), gain(2));
++        println!("{kind:<8} gain with its own memory {own:+.2} +-{own_se:.2}, with the memory of another {other} {wrong:+.2} +-{wrong_se:.2}");
++    }
++}
++
++/// Runs `job` for 0..n on 4 threads and returns the results in order.
++fn parallel<T: Send>(n: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
++    let mut out: Vec<(usize, T)> = std::thread::scope(|scope| {
++        let job = &job;
++        let handles: Vec<_> =
++            (0..4).map(|t| scope.spawn(move || (t..n).step_by(4).map(|i| (i, job(i))).collect::<Vec<_>>())).collect();
++        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
++    });
++    out.sort_by_key(|(i, _)| *i);
++    out.into_iter().map(|(_, v)| v).collect()
++}
++
++#[test]
++fn every_placed_fleet_is_legal() {
++    for kind in KINDS {
++        for personality in 0..4 {
++            let learner = after(kind.name, personality, 40, LearnConfig::ON, |_, _| ());
++            let mut rng = StdRng::seed_from_u64(personality);
++            for _ in 0..100 {
++                let fleet = learner.place(&mut rng);
++                assert_eq!(Fleet::new(fleet.placements()), Ok(fleet.clone()), "{}", kind.name);
++                assert_eq!(fleet.occupied().count_ones(), 17);
++            }
++        }
++    }
++}
++
++/// Asserts that this learner places like a bot without a memory, and leaves
++/// the random numbers at the same point.
++fn assert_places_as_before(learner: &Learner) {
++    for seed in 0..100 {
++        let (mut a, mut b) = (StdRng::seed_from_u64(seed), StdRng::seed_from_u64(seed));
++        assert_eq!(learner.place(&mut a), Fleet::random(&mut b));
++        assert_eq!(a.gen::<u64>(), b.gen::<u64>());
++    }
++}
++
++#[test]
++fn an_empty_or_unused_memory_places_as_before() {
++    assert_places_as_before(&Learner::new(Memory::new(), LearnConfig::ON));
++    let mut learner = after("scanner", 1, 40, LearnConfig::ON, |_, _| ());
++    let mut rng = StdRng::seed_from_u64(1);
++    let mut plain = StdRng::seed_from_u64(1);
++    assert_ne!(learner.place(&mut rng), Fleet::random(&mut plain), "a clear habit is used");
++    learner.config.use_shots = false;
++    assert_places_as_before(&learner);
++}
++
++#[test]
++fn a_search_without_a_pattern_places_as_before() {
++    for kind in ["none", "edges", "switcher"] {
++        for personality in 0..20 {
++            after(kind, personality, 50, LearnConfig::ON, |games, learner| {
++                assert!(pattern(&learner.memory) < Hiding::DEFAULT.gate, "{kind} {personality} after {games} games");
++            });
++        }
++        assert_places_as_before(&after(kind, 1, 50, LearnConfig::ON, |_, _| ()));
++    }
++}
++
++#[test]
++fn against_a_scanner_the_ships_lie_late_in_its_order() {
++    let mut gains = Vec::new();
++    for personality in 0..20 {
++        let opponent = Opponent::new("scanner", personality).unwrap();
++        let learner = after("scanner", personality, 30, LearnConfig::ON, |_, _| ());
++        // The place in the real order at which the scanner meets each ship.
++        let met = |fleet: &Fleet| -> Vec<usize> {
++            let at = |mask: u128| opponent.search_plan().iter().position(|c| mask & c.bit() != 0).unwrap();
++            fleet.placements().iter().map(|p| at(p.mask().unwrap())).collect()
++        };
++        let mut rng = StdRng::seed_from_u64(personality);
++        let (mut learned, mut uniform) = (0, 0);
++        for _ in 0..200 {
++            learned += met(&learner.place(&mut rng)).iter().sum::<usize>();
++            uniform += met(&Fleet::random(&mut rng)).iter().sum::<usize>();
++        }
++        let (learned, uniform) = (learned as f64 / 1000.0, uniform as f64 / 1000.0);
++        // Every single scanner meets the ships later.
++        assert!(learned > uniform + 2.0, "personality {personality}: met at {learned}, uniform {uniform}");
++        gains.push(learned - uniform);
++    }
++    gains.sort_by(f64::total_cmp);
++    println!("ships met later by {gains:.1?} places");
++    assert!(mean_se(&gains).0 > 4.0, "{gains:?}");
++}
++
++#[test]
++fn the_bot_does_not_hide_in_the_same_cells_every_game() {
++    for kind in ["scanner", "density"] {
++        for personality in 0..5 {
++            let share = highest_share(&after(kind, personality, 50, LearnConfig::ON, |_, _| ()), 500);
++            assert!(share < 60.0, "{kind} {personality}: one cell holds a ship in {share}% of the layouts");
++        }
++    }
++}
++
++/// `cargo test --release --test placement speed_of_placing -- --ignored --nocapture --test-threads 1`
++#[test]
++#[ignore = "a measurement; run it alone on an idle machine"]
++fn speed_of_placing() {
++    let mut times = Vec::new();
++    for kind in KINDS {
++        for personality in 0..20 {
++            let mut rng = StdRng::seed_from_u64(personality);
++            after(kind.name, personality, 50, LearnConfig::ON, |_, learner| {
++                for _ in 0..5 {
++                    let start = std::time::Instant::now();
++                    std::hint::black_box(learner.place(&mut rng));
++                    times.push((start.elapsed(), pattern(&learner.memory) >= Hiding::DEFAULT.gate));
++                }
++            });
++        }
++    }
++    times.sort();
++    let used = times.iter().filter(|(_, used)| *used).count();
++    let max = times[times.len() - 1].0;
++    println!("{} layouts, {used} with the memory: median {:.1?} p95 {:.1?} max {max:.1?}", times.len(), times[times.len() / 2].0, times[times.len() * 95 / 100].0);
++    assert!(max < std::time::Duration::from_millis(100));
++}
++
++/// `cargo test --release --test placement pattern_numbers -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn pattern_numbers() {
++    for kind in ["none", "edges", "scanner", "density"] {
++        let runs = parallel(400, |p| {
++            let mut numbers = Vec::new();
++            after(kind, p as u64, 50, SHOTS_ONLY, |_, l| numbers.push(pattern(&l.memory)));
++            numbers
++        });
++        for n in [1, 2, 3, 4, 5, 6, 8, 10, 15, 25, 50] {
++            let mut v: Vec<f64> = runs.iter().map(|r| r[n - 1]).collect();
++            v.sort_by(f64::total_cmp);
++            println!("{kind:<8} games {n:>2}: min {:>6.0} median {:>6.0} p99 {:>6.0} max {:>6.0}", v[0], v[200], v[396], v[399]);
++        }
++    }
++}
++
++/// The highest share of layouts in which one cell holds a ship, in percent,
++/// over `n` layouts for one memory. Uniform layouts give about 22 to 24: the
++/// true share is 21, and the highest of 100 counts is a little above it.
++fn highest_share(learner: &Learner, n: u32) -> f64 {
++    let mut rng = StdRng::seed_from_u64(77);
++    let mut count = [0u32; CELLS];
++    for _ in 0..n {
++        let fleet = learner.place(&mut rng);
++        Cell::all().filter(|c| fleet.occupied() & c.bit() != 0).for_each(|c| count[c.index()] += 1);
++    }
++    100.0 * *count.iter().max().unwrap() as f64 / n as f64
++}
++
++/// Shots that a learning opponent needs who has seen 50 layouts of the bot
++/// and shoots with the bot's own weighted shooter. Uniform layouts give about
++/// 44.3. This is how much the placement gives away.
++fn mirror_shots(learner: &Learner, seed: u64) -> f64 {
++    let mut rng = StdRng::seed_from_u64(7800 + seed);
++    let mut mirror = Learner::new(Memory::new(), LearnConfig::ON);
++    (0..50).for_each(|_| mirror.memory.record_layout(&learner.place(&mut rng)));
++    (0..100).map(|_| play_solo(mirror.shooter(1).as_mut(), learner.place(&mut rng)).shots as f64).sum::<f64>() / 100.0
++}
++
++/// Compares settings on the seeds of set A of `battleship learn`.
++fn compare(series: usize, kinds: &[&str], variants: &[(&str, Hiding, f64)]) {
++    const SET_A: u64 = 0x1EA2_A000;
++    for kind in kinds {
++        let off = parallel(series, |s| play_series(kind, SET_A, s, 50, LearnConfig::OFF).unwrap());
++        for &(name, hiding, keep) in variants {
++            let config = LearnConfig { hiding, keep, ..SHOTS_ONLY };
++            let on = parallel(series, |s| play_series(kind, SET_A, s, 50, config).unwrap());
++            let gain = |from: usize| {
++                let mean = |v: &[usize]| v[from..].iter().sum::<usize>() as f64 / (50 - from) as f64;
++                let gains: Vec<f64> =
++                    off.iter().zip(&on).map(|(a, b)| mean(&b.opponent_shots) - mean(&a.opponent_shots)).collect();
++                mean_se(&gains)
++            };
++            let wins = |v: &[f64]| 100.0 * v.iter().sum::<f64>() / v.len() as f64;
++            let win_gains: Vec<f64> = off.iter().zip(&on).map(|(a, b)| wins(&b.wins) - wins(&a.wins)).collect();
++            let shares = parallel(24, |p| highest_share(&after(kind, p as u64, 50, config, |_, _| ()), 500));
++            let mirror = parallel(24, |p| mirror_shots(&after(kind, p as u64, 50, config, |_, _| ()), p as u64));
++            let ((all, all_se), (late, late_se), (win, win_se)) = (gain(0), gain(25), mean_se(&win_gains));
++            println!(
++                "{kind:<8} {name:<22} gain {all:>+6.2} +-{all_se:.2}  games 26-50 {late:>+6.2} +-{late_se:.2}  wins {win:>+5.1} +-{win_se:.1}  highest share: mean {:.0}% max {:.0}%  mirror {:.1}",
++                mean_se(&shares).0,
++                shares.iter().fold(0.0f64, |m, s| m.max(*s)),
++                mean_se(&mirror).0,
++            );
++        }
++    }
++}
++
++/// `cargo test --release --test placement compare_scores -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn compare_scores() {
++    let of = |name, score, draws| (name, Hiding { draws, score, jitter: 0.0, gate: 700.0 }, 0.98);
++    let variants = [
++        of("cells 5", Score::Cells, 5),
++        of("cells 20", Score::Cells, 20),
++        of("cells 100", Score::Cells, 100),
++        of("ships 5", Score::Ships, 5),
++        of("ships 20", Score::Ships, 20),
++        of("ships 100", Score::Ships, 100),
++        of("last 5", Score::Last, 5),
++        of("last 20", Score::Last, 20),
++        of("last 100", Score::Last, 100),
++        of("replay 5", Score::Replay, 5),
++        of("replay 20", Score::Replay, 20),
++        of("replay 100", Score::Replay, 100),
++    ];
++    compare(100, &["scanner", "density"], &variants);
++}
++
++/// `cargo test --release --test placement compare_jitter -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn compare_jitter() {
++    let of = |name, draws, jitter| (name, Hiding { draws, jitter, score: Score::ReplayAny, gate: 700.0 }, 0.98);
++    let variants = [
++        of("draws 1 (uniform)", 1, 0.0),
++        of("draws 5 jitter 0", 5, 0.0),
++        of("draws 10 jitter 0", 10, 0.0),
++        of("draws 20 jitter 0", 20, 0.0),
++        of("draws 20 jitter 3", 20, 3.0),
++        of("draws 20 jitter 5", 20, 5.0),
++        of("draws 20 jitter 10", 20, 10.0),
++        of("draws 50 jitter 3", 50, 3.0),
++        of("draws 50 jitter 5", 50, 5.0),
++        of("draws 50 jitter 10", 50, 10.0),
++        of("draws 200 jitter 5", 200, 5.0),
++        of("draws 200 jitter 10", 200, 10.0),
++        of("draws 200 jitter 20", 200, 20.0),
++    ];
++    compare(100, &["scanner", "density"], &variants);
++}
++
++/// `cargo test --release --test placement compare_keep_and_gate -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn compare_keep_and_gate() {
++    let of = |name, keep, gate| (name, Hiding { gate, ..Hiding::DEFAULT }, keep);
++    let variants = [
++        of("keep 1.00 gate 700", 1.0, 700.0),
++        of("keep 0.98 gate 700", 0.98, 700.0),
++        of("keep 0.95 gate 700", 0.95, 700.0),
++        of("keep 0.90 gate 700", 0.90, 700.0),
++        of("keep 0.98 gate 0", 0.98, 0.0),
++        of("keep 0.98 gate 400", 0.98, 400.0),
++        of("keep 0.98 gate 500", 0.98, 500.0),
++        of("keep 0.98 gate 1000", 0.98, 1000.0),
++    ];
++    compare(200, &["scanner", "density", "none"], &variants);
++}
++
++/// Where the shots against `density` come from: layouts after 50 games
++/// against it, and uniform layouts, shot at by `density` and by `none`.
++/// `cargo test --release --test placement why_density -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn why_density() {
++    let learned = after("density", 1, 50, SHOTS_ONLY, |_, _| ());
++    let plain = Learner::new(Memory::new(), SHOTS_ONLY);
++    for (name, learner) in [("uniform", &plain), ("learned", &learned)] {
++        for shooter in ["density", "none"] {
++            let rows = parallel(4000, |i| {
++                let fleet = learner.place(&mut StdRng::seed_from_u64(9000 + i as u64));
++                let opponent = Opponent::new(shooter, 1).unwrap();
++                let (record, shots) = play_solo_traced(opponent.shooter(i as u64).as_mut(), fleet.clone());
++                let met: Vec<usize> = fleet
++                    .placements()
++                    .iter()
++                    .map(|p| 1 + shots.iter().position(|(c, _)| p.mask().unwrap() & c.bit() != 0).unwrap())
++                    .collect();
++                let border = |c: &Cell| c.row() == 0 || c.col() == 0 || c.row() == 9 || c.col() == 9;
++                let on_border = Cell::all().filter(|c| fleet.occupied() & c.bit() != 0).filter(border).count();
++                let last = *met.iter().max().unwrap();
++                let last_ship = met.iter().position(|m| *m == last).unwrap();
++                [
++                    record.shots as f64,
++                    *met.iter().min().unwrap() as f64,
++                    last as f64,
++                    on_border as f64,
++                    f64::from(last_ship == 4),
++                ]
++            });
++            let mean = |i: usize| mean_se(&rows.iter().map(|r| r[i]).collect::<Vec<_>>());
++            let ((shots, se), first, last) = (mean(0), mean(1).0, mean(2).0);
++            println!(
++                "{name} layouts, {shooter:<8} shots {shots:.2} +-{se:.2}  first ship met at {first:.1}  last ship met at {last:.1}  border cells {:.1}  destroyer met last {:.0}%",
++                mean(3).0,
++                100.0 * mean(4).0
++            );
++        }
++    }
++}
++
++/// Does the gain rest on knowing how the opponent follows a hit?
++/// `cargo test --release --test placement compare_following -- --ignored --nocapture`
++#[test]
++#[ignore = "a measurement"]
++fn compare_following() {
++    let of = |name, score| (name, Hiding { score, ..Hiding::DEFAULT }, 0.98);
++    let variants = [of("replay", Score::Replay), of("replay-any", Score::ReplayAny), of("ships", Score::Ships), of("cells", Score::Cells)];
++    compare(400, &["scanner", "density"], &variants);
++}
