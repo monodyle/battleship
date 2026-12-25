@@ -418,7 +418,7 @@
    "verdict": "DISCARD (worse after a change of habit)"
   }
  ],
- "outputs_text": "The two outputs are text, so they are shown as text. Left: the benchmark of turn 000 with the three base strategies. Right: the same command on the final code with all seven strategies. The shot counts of random, hunt and hunt-parity are identical in both, digit for digit: the benchmark is deterministic and no later change touched them.",
+ "outputs_text": "The two outputs are text, so they are shown as text. Left: the benchmark of turn 000 with the three base strategies. Right: the same command on the final code with all seven strategies. The shot counts of random, hunt and hunt-parity are identical in both, digit for digit: the benchmark is deterministic and no later change touched them. The times in the right output are from a run on 4 threads, which slows single moves; the speed guard is measured on one thread (playout: p95 49 to 60 ms).",
  "findings": [
   "Counting placements ship by ship (density) is the big step: 61.16 to 44.27 shots.",
   "Exact shares of full layouts (posterior) are right and still 0.2 shots worse as a shooting rule: they finish a found ship sooner and hunt longer.",

@@ -227,7 +227,7 @@ function bars(id, rows, opts) {{
       ? `M${{a}},${{y}} h${{w - rr}} a${{rr}},${{rr}} 0 0 1 ${{rr}},${{rr}} v${{h - 2 * rr}} a${{rr}},${{rr}} 0 0 1 ${{-rr}},${{rr}} h${{-(w - rr)}} z`
       : `M${{a + w}},${{y}} h${{-(w - rr)}} a${{rr}},${{rr}} 0 0 0 ${{-rr}},${{rr}} v${{h - 2 * rr}} a${{rr}},${{rr}} 0 0 0 ${{rr}},${{rr}} h${{w - rr}} z`;
     const bar = el('path', {{d, fill: 'var(--series-1)'}}, svg);
-    el('text', {{x: (x1 >= x0 ? x1 + 6 : x1 - 6), y: y + 13, 'text-anchor': x1 >= x0 ? 'start' : 'end', class: 'strong'}}, svg, opts.format(r[1]));
+    el('text', {{x: Math.max(x0, x1) + 6, y: y + 13, 'text-anchor': 'start', class: 'strong'}}, svg, opts.format(r[1]));
     const hit = el('rect', {{x: left, y: y - 6, width: W - left, height: rowH, fill: 'transparent', tabindex: 0}}, svg);
     const on = e => {{ bar.setAttribute('opacity', 0.8); showTip(e.clientX === undefined ? {{clientX: 40, clientY: 40}} : e, [[opts.format(r[1]), r[2] || r[0]]]); }};
     const off = () => {{ bar.removeAttribute('opacity'); hideTip(); }};
@@ -253,13 +253,13 @@ bars('chart-learn-opp', DATA.learning.filter(r => r.chart === 'opp').map(r => [r
 
 // Line chart with a crosshair.
 (function course() {{
-  const c = DATA.course, W = 720, H = 300, left = 44, right = 150, top = 14, bottom = 40;
+  const c = DATA.course, W = 760, H = 300, left = 44, right = 200, top = 14, bottom = 40;
   const svg = el('svg', {{viewBox: `0 0 ${{W}} ${{H}}`, role: 'img', 'aria-label': 'Gain against the switcher by block of games'}}, document.getElementById('chart-course'));
   const lo = -1, hi = 2.5, n = c.blocks.length;
   const x = i => left + i / (n - 1) * (W - left - right), y = v => top + (hi - v) / (hi - lo) * (H - top - bottom);
   for (let t = lo; t <= hi + 1e-9; t += 0.5) {{
     el('line', {{x1: left, x2: W - right, y1: y(t), y2: y(t), stroke: t === 0 ? 'var(--axis)' : 'var(--grid)', 'stroke-width': 1}}, svg);
-    el('text', {{x: left - 6, y: y(t) + 4, 'text-anchor': 'end'}}, svg, signed(t).replace('.00', '.0').replace(/0$/, ''));
+    el('text', {{x: left - 6, y: y(t) + 4, 'text-anchor': 'end'}}, svg, t === 0 ? '0' : (t > 0 ? '+' : '') + t.toFixed(1));
   }}
   c.blocks.forEach((b, i) => el('text', {{x: x(i), y: H - 22, 'text-anchor': 'middle'}}, svg, b));
   el('text', {{x: (left + W - right) / 2, y: H - 4, 'text-anchor': 'middle'}}, svg, 'games of the series');
